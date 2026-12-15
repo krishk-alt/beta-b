@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { LockScreen } from './components/auth/LockScreen';
 import { CashFlowChart } from './components/dashboard/CashFlowChart';
 import { SavingsBuckets } from './components/dashboard/SavingsBuckets';
 import { HouseholdRoster } from './components/family/HouseholdRoster';
@@ -22,6 +23,7 @@ import { runEphemeralGmailScan, type GmailScanProgress } from './lib/gmailEpheme
 import { startReceiptInboxListener } from './lib/inboxListener';
 import { syncNativeStatusBar } from './lib/statusBarTheme';
 import { isSupabaseConfigured } from './lib/supabase';
+import { changeWebPassword, getWebAuthMeta, setupWebAdmin, verifyWebAdmin } from './lib/webAuth';
 import type {
   AppTab,
   BudgetItem,
@@ -46,6 +48,15 @@ export function App() {
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [inboxNotice, setInboxNotice] = useState<string | null>(null);
 
+  const [authReady, setAuthReady] = useState<boolean>(!desktopApi);
+  const [isConfigured, setIsConfigured] = useState<boolean>(() =>
+    desktopApi ? false : Boolean(getWebAuthMeta())
+  );
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(false);
+  const [adminUsername, setAdminUsername] = useState<string | null>(() =>
+    desktopApi ? null : getWebAuthMeta()?.username ?? null
+  );
+
   const [gmailProgress, setGmailProgress] = useState<GmailScanProgress>({
     step: 'idle',
     message: 'Gmail is disconnected. Tap Start One-Time Gmail Scan to ingest e-receipts.',
@@ -65,9 +76,20 @@ export function App() {
 
   useEffect(() => {
     if (!desktopApi) return;
-    void desktopApi.getState().then(applyDesktopState);
-    void desktopApi.getBackupStatus().then(setBackupStatus);
+    void desktopApi.getAuthStatus().then((status) => {
+      setIsConfigured(status.isConfigured);
+      setIsUnlocked(status.isUnlocked);
+      setAdminUsername(status.adminUsername);
+      setAuthReady(true);
+      if (status.isUnlocked) {
+        void desktopApi?.getState().then(applyDesktopState);
+        void desktopApi?.getBackupStatus().then(setBackupStatus);
+      }
+    });
+  }, []);
 
+  useEffect(() => {
+    if (!desktopApi || !isUnlocked) return;
     const stopInbox = startReceiptInboxListener(async (tx, row) => {
       if (!desktopApi) return;
       if (row.image_base64) {
@@ -88,7 +110,30 @@ export function App() {
     });
 
     return () => stopInbox();
-  }, []);
+  }, [isUnlocked]);
+
+  // 15-minute inactivity auto-lock
+  useEffect(() => {
+    if (!isUnlocked) return;
+    let timer = window.setTimeout(() => {
+      void handleLockApp();
+    }, 15 * 60 * 1000);
+
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void handleLockApp();
+      }, 15 * 60 * 1000);
+    };
+
+    window.addEventListener('pointerdown', reset);
+    window.addEventListener('keydown', reset);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pointerdown', reset);
+      window.removeEventListener('keydown', reset);
+    };
+  }, [isUnlocked]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -254,8 +299,76 @@ export function App() {
     if (selectedMemberId === id) setSelectedMemberId('all');
   }
 
+  async function handleSetupAdmin(username: string, password: string) {
+    if (desktopApi) {
+      const res = await desktopApi.setupAdmin(username, password);
+      setIsConfigured(res.auth.isConfigured);
+      setIsUnlocked(res.auth.isUnlocked);
+      setAdminUsername(res.auth.adminUsername);
+      applyDesktopState(res.state);
+      setBackupStatus(await desktopApi.getBackupStatus());
+    } else {
+      const meta = await setupWebAdmin(username, password);
+      setIsConfigured(true);
+      setAdminUsername(meta.username);
+      setIsUnlocked(true);
+    }
+  }
+
+  async function handleUnlockAdmin(username: string, password: string) {
+    if (desktopApi) {
+      const res = await desktopApi.unlockAdmin(username, password);
+      setIsConfigured(res.auth.isConfigured);
+      setIsUnlocked(res.auth.isUnlocked);
+      setAdminUsername(res.auth.adminUsername);
+      applyDesktopState(res.state);
+      setBackupStatus(await desktopApi.getBackupStatus());
+    } else {
+      await verifyWebAdmin(username, password);
+      setIsUnlocked(true);
+    }
+  }
+
+  async function handleLockApp() {
+    if (desktopApi) {
+      const status = await desktopApi.lockApp();
+      setIsUnlocked(status.isUnlocked);
+    } else {
+      setIsUnlocked(false);
+    }
+  }
+
+  async function handleChangePassword(currentPassword: string, newPassword: string) {
+    if (desktopApi) {
+      await desktopApi.changePassword(currentPassword, newPassword);
+      setBackupStatus(await desktopApi.getBackupStatus());
+    } else {
+      await changeWebPassword(currentPassword, newPassword);
+    }
+  }
+
   const gmailActive =
     gmailProgress.step !== 'idle' && gmailProgress.step !== 'complete';
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] text-sm text-slate-500 dark:bg-[#0B0F19] dark:text-slate-400">
+        Initializing encrypted vault...
+      </div>
+    );
+  }
+
+  if (!isUnlocked) {
+    return (
+      <LockScreen
+        isConfigured={isConfigured}
+        defaultUsername={adminUsername}
+        isDesktop={Boolean(desktopApi)}
+        onSetup={handleSetupAdmin}
+        onUnlock={handleUnlockAdmin}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] pb-24 text-slate-900 dark:bg-[#0B0F19] dark:text-slate-50">
@@ -267,6 +380,7 @@ export function App() {
         onToggleTheme={() => setIsDark((d) => !d)}
         gmailConnected={gmailActive}
         demoMode={!desktopApi && !isSupabaseConfigured}
+        onLockApp={() => void handleLockApp()}
       />
 
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-5">
@@ -397,6 +511,8 @@ export function App() {
                 ? () => void desktopApi?.disconnectGoogleDrive().then(setBackupStatus)
                 : undefined
             }
+            adminUsername={adminUsername}
+            onChangePassword={handleChangePassword}
           />
         )}
       </main>

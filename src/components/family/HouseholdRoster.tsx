@@ -14,6 +14,8 @@ interface HouseholdRosterProps {
   onBackupNow?: () => void;
   onConnectDrive?: (clientId: string, clientSecret?: string) => Promise<void>;
   onDisconnectDrive?: () => void;
+  adminUsername?: string | null;
+  onChangePassword?: (currentPassword: string, newPassword: string) => Promise<void>;
 }
 
 const AVATAR_PALETTE = ['#059669', '#4F46E5', '#0EA5E9', '#F59E0B', '#EC4899', '#8B5CF6'];
@@ -28,6 +30,8 @@ export function HouseholdRoster({
   onBackupNow,
   onConnectDrive,
   onDisconnectDrive,
+  adminUsername,
+  onChangePassword,
 }: HouseholdRosterProps) {
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<MemberRole>('adult');
@@ -35,6 +39,9 @@ export function HouseholdRoster({
   const [driveClientSecret, setDriveClientSecret] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [pwMsg, setPwMsg] = useState<string | null>(null);
   const atLimit = members.length >= 10;
 
   function handleSubmit(e: React.FormEvent) {
@@ -323,6 +330,66 @@ export function HouseholdRoster({
           </div>
         </div>
       </section>
+
+      {/* Admin Security & Password Rotation */}
+      {onChangePassword && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
+          <div className="flex items-center gap-2.5">
+            <Lock className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                Admin Security ({adminUsername ?? 'admin'})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Changing the master password re-encrypts beta-b.db.enc and all vault/*.enc files with a new AES-256-GCM key.
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setPwMsg(null);
+              void onChangePassword(curPw, newPw)
+                .then(() => {
+                  setCurPw('');
+                  setNewPw('');
+                  setPwMsg('Master password updated and vault re-encrypted.');
+                })
+                .catch((err) => setPwMsg(err instanceof Error ? err.message : String(err)));
+            }}
+            className="mt-4 flex flex-wrap gap-2"
+          >
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={curPw}
+              onChange={(e) => setCurPw(e.target.value)}
+              placeholder="Current password"
+              className="min-w-44 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              placeholder="New password (min 8 chars)"
+              className="min-w-44 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 dark:bg-emerald-400 dark:text-slate-950"
+            >
+              Update Password
+            </button>
+          </form>
+          {pwMsg && (
+            <p className="mt-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">{pwMsg}</p>
+          )}
+        </section>
+      )}
     </div>
   );
 }

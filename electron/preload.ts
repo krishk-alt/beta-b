@@ -2,6 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('betaBDesktop', {
   isDesktop: true,
+  getAuthStatus: () => ipcRenderer.invoke('betaB:getAuthStatus'),
+  setupAdmin: (username: string, password: string) =>
+    ipcRenderer.invoke('betaB:setupAdmin', username, password),
+  unlockAdmin: (username: string, password: string) =>
+    ipcRenderer.invoke('betaB:unlockAdmin', username, password),
+  lockApp: () => ipcRenderer.invoke('betaB:lockApp'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    ipcRenderer.invoke('betaB:changePassword', currentPassword, newPassword),
   getState: () => ipcRenderer.invoke('betaB:getState'),
   addTransaction: (tx: unknown) => ipcRenderer.invoke('betaB:addTransaction', tx),
   resolveDuplicate: (txId: string, action: 'merge' | 'keep') =>

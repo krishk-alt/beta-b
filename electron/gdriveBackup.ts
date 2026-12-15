@@ -150,11 +150,16 @@ export class GoogleDriveBackupManager {
       return this.getStatus();
     }
 
-    // 1. Always write a local rolling snapshot in Application Support/BETA-B/backups
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const snapshotPath = path.join(this.localSnapshotDir, `beta-b-${stamp}.db`);
+    // 1. Always write a local encrypted rolling snapshot in Application Support/BETA-B/backups
     const dbBytes = this.db.getDatabaseBytes();
-    fs.writeFileSync(snapshotPath, dbBytes);
+    if (dbBytes.length === 0) {
+      this.state.lastStatusMessage = 'Database not initialized yet — backup skipped.';
+      this.saveState();
+      return this.getStatus();
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const snapshotPath = path.join(this.localSnapshotDir, `beta-b-${stamp}.db.enc`);
+    fs.writeFileSync(snapshotPath, dbBytes, { mode: 0o600 });
     this.pruneOldSnapshots();
 
     // 2. Upload to Google Drive if connected
@@ -169,7 +174,7 @@ export class GoogleDriveBackupManager {
         await this.uploadToGoogleDrive(accessToken, dbBytes);
         this.state.lastBackupAt = new Date().toISOString();
         this.state.lastBackedUpHash = currentHash;
-        this.state.lastStatusMessage = `Backed up to Google Drive ("BETA-B Backups/beta-b-backup.db") at ${new Date().toLocaleTimeString()}.`;
+        this.state.lastStatusMessage = `Backed up encrypted DB to Google Drive ("BETA-B Backups/beta-b-backup.db.enc") at ${new Date().toLocaleTimeString()}.`;
       } catch (err) {
         this.state.lastStatusMessage = `Local snapshot saved, but Google Drive upload failed: ${String(err)}`;
       }
@@ -186,7 +191,7 @@ export class GoogleDriveBackupManager {
   private pruneOldSnapshots(): void {
     const files = fs
       .readdirSync(this.localSnapshotDir)
-      .filter((f) => f.startsWith('beta-b-') && f.endsWith('.db'))
+      .filter((f) => f.startsWith('beta-b-') && (f.endsWith('.db') || f.endsWith('.db.enc')))
       .sort()
       .reverse();
     for (const stale of files.slice(7)) {
@@ -341,8 +346,8 @@ export class GoogleDriveBackupManager {
     const boundary = `betab-${Date.now()}`;
     const metadata = JSON.stringify(
       this.state.driveFileId
-        ? { name: 'beta-b-backup.db' }
-        : { name: 'beta-b-backup.db', parents: [folderId] }
+        ? { name: 'beta-b-backup.db.enc' }
+        : { name: 'beta-b-backup.db.enc', parents: [folderId] }
     );
 
     const head = Buffer.from(

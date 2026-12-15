@@ -1,4 +1,4 @@
-import { Moon, ShieldCheck, ShieldAlert, Sun, Users } from 'lucide-react';
+import { Lock, Moon, ShieldCheck, ShieldAlert, Sun, Users } from 'lucide-react';
 import type { HouseholdMember } from '../../types';
 
 interface HeaderScopeBarProps {
@@ -9,6 +9,7 @@ interface HeaderScopeBarProps {
   onToggleTheme: () => void;
   gmailConnected: boolean;
   demoMode: boolean;
+  onLockApp?: () => void;
 }
 
 export function HeaderScopeBar({
@@ -19,6 +20,7 @@ export function HeaderScopeBar({
   onToggleTheme,
   gmailConnected,
   demoMode,
+  onLockApp,
 }: HeaderScopeBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0B0F19]/90">
@@ -81,6 +83,19 @@ export function HeaderScopeBar({
             >
               {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-indigo-600" />}
             </button>
+
+            {onLockApp && (
+              <button
+                type="button"
+                onClick={onLockApp}
+                title="Lock BETA-B Vault"
+                aria-label="Lock BETA-B Vault"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Lock className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden sm:inline">Lock</span>
+              </button>
+            )}
           </div>
         </div>
 

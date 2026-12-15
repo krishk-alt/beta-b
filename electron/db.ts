@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import initSqlJs, { type Database, type SqlValue } from 'sql.js';
+import { decryptBuffer, encryptBuffer } from './cryptoVault';
 import type {
   BudgetItem,
   FinancialAccount,
@@ -132,16 +133,34 @@ export interface VaultSaveResult {
 }
 
 export class LocalDatabase {
-  private db!: Database;
+  private db: Database | null = null;
+  private masterKey: Buffer | null = null;
   public readonly dbPath: string;
+  public readonly legacyPlainDbPath: string;
   public readonly vaultDir: string;
 
   constructor() {
     const userDataDir = app.getPath('userData');
     fs.mkdirSync(userDataDir, { recursive: true });
-    this.dbPath = path.join(userDataDir, 'beta-b.db');
+    this.dbPath = path.join(userDataDir, 'beta-b.db.enc');
+    this.legacyPlainDbPath = path.join(userDataDir, 'beta-b.db');
     this.vaultDir = path.join(userDataDir, 'vault');
     fs.mkdirSync(this.vaultDir, { recursive: true });
+  }
+
+  public isUnlocked(): boolean {
+    return this.db !== null && this.masterKey !== null;
+  }
+
+  public lock(): void {
+    if (this.db) {
+      this.db.close();
+      this.db = null;
+    }
+    if (this.masterKey) {
+      this.masterKey.fill(0);
+      this.masterKey = null;
+    }
   }
 
   private resolveWasmPath(): string {
@@ -156,20 +175,27 @@ export class LocalDatabase {
     throw new Error('Could not locate sql-wasm.wasm');
   }
 
-  public async init(): Promise<void> {
+  public async unlockWithKey(masterKey: Buffer): Promise<void> {
+    this.masterKey = masterKey;
     const wasmBinary = fs.readFileSync(this.resolveWasmPath());
     const SQL = await initSqlJs({ wasmBinary: wasmBinary.buffer as ArrayBuffer });
 
     if (fs.existsSync(this.dbPath)) {
-      const fileBuffer = fs.readFileSync(this.dbPath);
-      this.db = new SQL.Database(fileBuffer);
+      const encrypted = fs.readFileSync(this.dbPath);
+      const plainBytes = decryptBuffer(encrypted, masterKey);
+      this.db = new SQL.Database(plainBytes);
+    } else if (fs.existsSync(this.legacyPlainDbPath)) {
+      // Migrate legacy unencrypted beta-b.db to AES-256-GCM encrypted beta-b.db.enc
+      const plainBytes = fs.readFileSync(this.legacyPlainDbPath);
+      this.db = new SQL.Database(plainBytes);
+      fs.unlinkSync(this.legacyPlainDbPath);
     } else {
       this.db = new SQL.Database();
     }
 
-    this.db.run(SCHEMA_SQL);
+    this.requireDb().run(SCHEMA_SQL);
     try {
-      this.db.run('ALTER TABLE beta_b_documents ADD COLUMN storage_key TEXT');
+      this.requireDb().run('ALTER TABLE beta_b_documents ADD COLUMN storage_key TEXT');
     } catch {
       // Column already exists
     }
@@ -177,15 +203,45 @@ export class LocalDatabase {
     this.persist();
   }
 
+  public rekey(newMasterKey: Buffer): void {
+    if (!this.db || !this.masterKey) throw new Error('Database is locked.');
+    const oldKey = this.masterKey;
+
+    // Re-encrypt all vault/*.enc files with the new key
+    if (fs.existsSync(this.vaultDir)) {
+      for (const file of fs.readdirSync(this.vaultDir)) {
+        if (!file.endsWith('.enc')) continue;
+        const fullPath = path.join(this.vaultDir, file);
+        const plain = decryptBuffer(fs.readFileSync(fullPath), oldKey);
+        fs.writeFileSync(fullPath, encryptBuffer(plain, newMasterKey), { mode: 0o600 });
+      }
+    }
+
+    this.masterKey = newMasterKey;
+    oldKey.fill(0);
+    this.persist();
+  }
+
+  private requireDb(): Database {
+    if (!this.db || !this.masterKey) {
+      throw new Error('BETA-B database is locked. Unlock with admin password.');
+    }
+    return this.db;
+  }
+
   private persist(): void {
-    const data = this.db.export();
-    fs.writeFileSync(this.dbPath, Buffer.from(data));
+    const db = this.requireDb();
+    if (!this.masterKey) return;
+    const plain = Buffer.from(db.export());
+    const encrypted = encryptBuffer(plain, this.masterKey);
+    fs.writeFileSync(this.dbPath, encrypted, { mode: 0o600 });
   }
 
   public getDatabaseBytes(): Buffer {
-    return fs.existsSync(this.dbPath)
-      ? fs.readFileSync(this.dbPath)
-      : Buffer.from(this.db.export());
+    if (fs.existsSync(this.dbPath)) {
+      return fs.readFileSync(this.dbPath);
+    }
+    return Buffer.alloc(0);
   }
 
   public getDatabaseHash(): string {
@@ -193,7 +249,7 @@ export class LocalDatabase {
   }
 
   private queryAll<T>(sql: string, params: SqlValue[] = []): T[] {
-    const stmt = this.db.prepare(sql);
+    const stmt = this.requireDb().prepare(sql);
     stmt.bind(params);
     const rows: T[] = [];
     while (stmt.step()) {
@@ -207,7 +263,7 @@ export class LocalDatabase {
     const existing = this.queryAll<{ cnt: number }>('SELECT COUNT(*) as cnt FROM beta_b_households');
     if ((existing[0]?.cnt ?? 0) > 0) return;
 
-    this.db.run(
+    this.requireDb().run(
       `INSERT INTO beta_b_households (id, name, base_currency, last_gmail_sync_at, auto_purge_raw_statements)
        VALUES (?, ?, 'CAD', NULL, 0)`,
       ['hh-local-001', 'Maple Ridge Family']
@@ -220,7 +276,7 @@ export class LocalDatabase {
       ['mem-leo', 'hh-local-001', 'Leo', 'dependent', '#F59E0B', 'LE', 0],
     ];
     for (const m of members) {
-      this.db.run(
+      this.requireDb().run(
         `INSERT INTO beta_b_members (id, household_id, display_name, role, avatar_color, initials, monthly_income)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         m
@@ -237,7 +293,7 @@ export class LocalDatabase {
       ['acc-sav-hisa', 'hh-local-001', null, 1, 'High-Interest Emergency Fund', 'EQ Bank', '8834', 'Savings', 24500, null, null],
     ];
     for (const a of accounts) {
-      this.db.run(
+      this.requireDb().run(
         `INSERT INTO beta_b_accounts (id, household_id, member_id, is_shared, account_name, institution, last4, bucket_type, current_balance, annual_limit, ytd_contribution)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         a
@@ -253,7 +309,7 @@ export class LocalDatabase {
       ['bdg-auto', 'hh-local-001', 'Auto & Transit', 640, 620, 519.35],
     ];
     for (const b of budgets) {
-      this.db.run(
+      this.requireDb().run(
         `INSERT INTO beta_b_budgets (id, household_id, category, monthly_limit, ai_recommended_limit, current_spend, is_ai_generated)
          VALUES (?, ?, ?, ?, ?, ?, 1)`,
         b
@@ -322,7 +378,7 @@ export class LocalDatabase {
     ];
 
     for (const t of txs) {
-      this.db.run(
+      this.requireDb().run(
         `INSERT INTO beta_b_transactions (
           id, household_id, member_id, account_id, account_label, visibility, tx_type,
           merchant_raw, merchant_clean, category, savings_bucket, amount, tax_amount, tx_date,
@@ -418,7 +474,7 @@ export class LocalDatabase {
   }
 
   public addTransaction(tx: Transaction): void {
-    this.db.run(
+    this.requireDb().run(
       `INSERT INTO beta_b_transactions (
         id, household_id, member_id, account_id, account_label, visibility, tx_type,
         merchant_raw, merchant_clean, category, savings_bucket, amount, tax_amount, tx_date,
@@ -454,7 +510,7 @@ export class LocalDatabase {
 
   public resolveDuplicate(txId: string, action: 'merge' | 'keep'): void {
     if (action === 'merge') {
-      this.db.run(
+      this.requireDb().run(
         `UPDATE beta_b_transactions
          SET needs_duplicate_review = 0, has_statement = 1,
              merged_source_badge = 'Receipt + ' || account_label,
@@ -463,13 +519,13 @@ export class LocalDatabase {
         [txId]
       );
     } else {
-      this.db.run(`UPDATE beta_b_transactions SET needs_duplicate_review = 0 WHERE id = ?`, [txId]);
+      this.requireDb().run(`UPDATE beta_b_transactions SET needs_duplicate_review = 0 WHERE id = ?`, [txId]);
     }
     this.persist();
   }
 
   public addMember(member: HouseholdMember): void {
-    this.db.run(
+    this.requireDb().run(
       `INSERT INTO beta_b_members (id, household_id, display_name, role, avatar_color, initials, monthly_income)
        VALUES (?, 'hh-local-001', ?, ?, ?, ?, ?)`,
       [member.id, member.displayName, member.role, member.avatarColor, member.initials, member.monthlyIncome]
@@ -478,12 +534,12 @@ export class LocalDatabase {
   }
 
   public removeMember(id: string): void {
-    this.db.run(`DELETE FROM beta_b_members WHERE id = ? AND role != 'admin'`, [id]);
+    this.requireDb().run(`DELETE FROM beta_b_members WHERE id = ? AND role != 'admin'`, [id]);
     this.persist();
   }
 
   public updateBudgetLimit(id: string, newLimit: number): void {
-    this.db.run(`UPDATE beta_b_budgets SET monthly_limit = ?, is_ai_generated = 0 WHERE id = ?`, [
+    this.requireDb().run(`UPDATE beta_b_budgets SET monthly_limit = ?, is_ai_generated = 0 WHERE id = ?`, [
       newLimit,
       id,
     ]);
@@ -491,19 +547,19 @@ export class LocalDatabase {
   }
 
   public resetAiBudgets(): void {
-    this.db.run(`UPDATE beta_b_budgets SET monthly_limit = ai_recommended_limit, is_ai_generated = 1`);
+    this.requireDb().run(`UPDATE beta_b_budgets SET monthly_limit = ai_recommended_limit, is_ai_generated = 1`);
     this.persist();
   }
 
   public toggleAutoPurge(): void {
-    this.db.run(
+    this.requireDb().run(
       `UPDATE beta_b_households SET auto_purge_raw_statements = CASE WHEN auto_purge_raw_statements = 1 THEN 0 ELSE 1 END`
     );
     this.persist();
   }
 
   public setGmailLastSync(iso: string): void {
-    this.db.run(`UPDATE beta_b_households SET last_gmail_sync_at = ?`, [iso]);
+    this.requireDb().run(`UPDATE beta_b_households SET last_gmail_sync_at = ?`, [iso]);
     this.persist();
   }
 
@@ -529,14 +585,15 @@ export class LocalDatabase {
       (input.docType === 'bank_statement' || input.docType === 'cc_statement');
 
     let storageKey: string | null = null;
-    if (!shouldPurge && input.base64Data) {
+    if (!shouldPurge && input.base64Data && this.masterKey) {
       const safeName = path.basename(input.fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const targetPath = path.join(this.vaultDir, `${input.fileHash.slice(0, 12)}-${safeName}`);
-      fs.writeFileSync(targetPath, Buffer.from(input.base64Data, 'base64'));
+      const targetPath = path.join(this.vaultDir, `${input.fileHash.slice(0, 12)}-${safeName}.enc`);
+      const encrypted = encryptBuffer(Buffer.from(input.base64Data, 'base64'), this.masterKey);
+      fs.writeFileSync(targetPath, encrypted, { mode: 0o600 });
       storageKey = targetPath;
     }
 
-    this.db.run(
+    this.requireDb().run(
       `INSERT INTO beta_b_documents (id, household_id, uploaded_by, doc_type, storage_key, file_hash, status)
        VALUES (?, 'hh-local-001', ?, ?, ?, ?, 'processed')`,
       [`doc-${Date.now()}`, input.uploadedBy, input.docType, storageKey, input.fileHash]

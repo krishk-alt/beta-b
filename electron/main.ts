@@ -1,11 +1,13 @@
 import path from 'node:path';
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { AuthStore } from './cryptoVault';
 import { LocalDatabase, type VaultSaveInput } from './db';
 import { GoogleDriveBackupManager } from './gdriveBackup';
 import type { HouseholdMember, Transaction } from '../src/types';
 
 let mainWindow: BrowserWindow | null = null;
 let db: LocalDatabase;
+let authStore: AuthStore;
 let backupManager: GoogleDriveBackupManager;
 
 function createWindow(): void {
@@ -31,13 +33,63 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(async () => {
+app.whenReady().then(() => {
+  const userDataDir = app.getPath('userData');
+  authStore = new AuthStore(userDataDir);
   db = new LocalDatabase();
-  await db.init();
-
   backupManager = new GoogleDriveBackupManager(db);
   backupManager.startScheduler();
 
+  // Auth & Encryption-at-Rest IPC
+  ipcMain.handle('betaB:getAuthStatus', () => ({
+    isConfigured: authStore.isConfigured(),
+    isUnlocked: db.isUnlocked(),
+    adminUsername: authStore.getAdminUsername(),
+  }));
+
+  ipcMain.handle('betaB:setupAdmin', async (_e, username: string, password: string) => {
+    const key = authStore.setupAdmin(username, password);
+    await db.unlockWithKey(key);
+    return {
+      auth: {
+        isConfigured: true,
+        isUnlocked: true,
+        adminUsername: authStore.getAdminUsername(),
+      },
+      state: db.getFullState(),
+    };
+  });
+
+  ipcMain.handle('betaB:unlockAdmin', async (_e, username: string, password: string) => {
+    const key = authStore.verifyAdmin(username, password);
+    await db.unlockWithKey(key);
+    return {
+      auth: {
+        isConfigured: true,
+        isUnlocked: true,
+        adminUsername: authStore.getAdminUsername(),
+      },
+      state: db.getFullState(),
+    };
+  });
+
+  ipcMain.handle('betaB:lockApp', () => {
+    db.lock();
+    return {
+      isConfigured: authStore.isConfigured(),
+      isUnlocked: false,
+      adminUsername: authStore.getAdminUsername(),
+    };
+  });
+
+  ipcMain.handle('betaB:changePassword', (_e, currentPassword: string, newPassword: string) => {
+    const { oldKey, newKey } = authStore.rotatePassword(currentPassword, newPassword);
+    oldKey.fill(0);
+    db.rekey(newKey);
+    return { ok: true };
+  });
+
+  // Encrypted Database IPC
   ipcMain.handle('betaB:getState', () => db.getFullState());
   ipcMain.handle('betaB:addTransaction', (_e, tx: Transaction) => {
     db.addTransaction(tx);
@@ -75,6 +127,7 @@ app.whenReady().then(async () => {
     db.saveDocumentToVault(input)
   );
 
+  // 24h Backup IPC
   ipcMain.handle('betaB:getBackupStatus', () => backupManager.getStatus());
   ipcMain.handle('betaB:backupNow', (_e, force?: boolean) =>
     backupManager.performBackup(Boolean(force))
@@ -93,5 +146,6 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   backupManager?.stopScheduler();
+  db?.lock();
   if (process.platform !== 'darwin') app.quit();
 });

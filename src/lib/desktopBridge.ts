@@ -44,8 +44,24 @@ export interface VaultSaveResult {
   vaultDir: string;
 }
 
+export interface AuthStatus {
+  isConfigured: boolean;
+  isUnlocked: boolean;
+  adminUsername: string | null;
+}
+
+export interface AuthUnlockResponse {
+  auth: AuthStatus;
+  state: LocalDbState;
+}
+
 export interface BetaBDesktopApi {
   isDesktop: boolean;
+  getAuthStatus: () => Promise<AuthStatus>;
+  setupAdmin: (username: string, password: string) => Promise<AuthUnlockResponse>;
+  unlockAdmin: (username: string, password: string) => Promise<AuthUnlockResponse>;
+  lockApp: () => Promise<AuthStatus>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean }>;
   getState: () => Promise<LocalDbState>;
   addTransaction: (tx: Transaction) => Promise<LocalDbState>;
   resolveDuplicate: (txId: string, action: 'merge' | 'keep') => Promise<LocalDbState>;
