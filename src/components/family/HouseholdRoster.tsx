@@ -1,0 +1,328 @@
+import { Cloud, CloudOff, Database, HardDrive, Lock, RefreshCw, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import { useState } from 'react';
+import type { BackupStatus } from '../../lib/desktopBridge';
+import { formatCAD } from '../../lib/format';
+import type { HouseholdMember, HouseholdSettings, MemberRole } from '../../types';
+
+interface HouseholdRosterProps {
+  household: HouseholdSettings;
+  members: HouseholdMember[];
+  onAddMember: (name: string, role: MemberRole) => void;
+  onRemoveMember: (id: string) => void;
+  onToggleAutoPurge: () => void;
+  backupStatus?: BackupStatus | null;
+  onBackupNow?: () => void;
+  onConnectDrive?: (clientId: string, clientSecret?: string) => Promise<void>;
+  onDisconnectDrive?: () => void;
+}
+
+const AVATAR_PALETTE = ['#059669', '#4F46E5', '#0EA5E9', '#F59E0B', '#EC4899', '#8B5CF6'];
+
+export function HouseholdRoster({
+  household,
+  members,
+  onAddMember,
+  onRemoveMember,
+  onToggleAutoPurge,
+  backupStatus,
+  onBackupNow,
+  onConnectDrive,
+  onDisconnectDrive,
+}: HouseholdRosterProps) {
+  const [newName, setNewName] = useState('');
+  const [newRole, setNewRole] = useState<MemberRole>('adult');
+  const [driveClientId, setDriveClientId] = useState('');
+  const [driveClientSecret, setDriveClientSecret] = useState('');
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const atLimit = members.length >= 10;
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newName.trim() || atLimit) return;
+    onAddMember(newName.trim(), newRole);
+    setNewName('');
+  }
+
+  async function handleConnectDrive(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onConnectDrive || !driveClientId.trim()) return;
+    setDriveBusy(true);
+    setDriveError(null);
+    try {
+      await onConnectDrive(driveClientId.trim(), driveClientSecret.trim() || undefined);
+      setDriveClientId('');
+      setDriveClientSecret('');
+    } catch (err) {
+      setDriveError(String(err));
+    } finally {
+      setDriveBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* 10-Member Household Roster */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+              <Users className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                {household.name} — Household Roster ({members.length}/10)
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Database trigger `trg_max_beta_b_members` caps households at 10 users.
+              </p>
+            </div>
+          </div>
+
+          <span className="font-mono-num rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+            {10 - members.length} slots left
+          </span>
+        </div>
+
+        {/* Member List */}
+        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {members.map((m, idx) => (
+            <div
+              key={m.id}
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60"
+            >
+              <div className="flex items-center gap-3">
+                <span
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold text-white"
+                  style={{ backgroundColor: m.avatarColor || AVATAR_PALETTE[idx % AVATAR_PALETTE.length] }}
+                >
+                  {m.initials}
+                </span>
+                <div>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                    {m.displayName}
+                  </p>
+                  <p className="text-[11px] capitalize text-slate-500 dark:text-slate-400">
+                    {m.role} • {m.monthlyIncome > 0 ? `${formatCAD(m.monthlyIncome)}/mo` : 'RESP Dependent'}
+                  </p>
+                </div>
+              </div>
+
+              {m.role !== 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveMember(m.id)}
+                  aria-label={`Remove ${m.displayName}`}
+                  className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Add Member Form */}
+        <form onSubmit={handleSubmit} className="mt-4 flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder={atLimit ? 'Household limit (10/10) reached' : 'Add family member name...'}
+            disabled={atLimit}
+            className="min-w-48 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          />
+          <select
+            value={newRole}
+            onChange={(e) => setNewRole(e.target.value as MemberRole)}
+            disabled={atLimit}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          >
+            <option value="adult">Adult</option>
+            <option value="dependent">Dependent (RESP)</option>
+          </select>
+          <button
+            type="submit"
+            disabled={atLimit || !newName.trim()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-400 dark:text-slate-950"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            Add Member
+          </button>
+        </form>
+      </section>
+
+      {/* Local SQLite & 24-Hour Google Drive Auto-Backup (Desktop App) */}
+      {backupStatus && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-sky-500/15 dark:text-sky-400">
+                <Database className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                  Local Mac Database & 24h Google Drive Auto-Backup
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Checks every 24h via SHA-256 hash — uploads to Google Drive only when changes are detected.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                  backupStatus.connected
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {backupStatus.connected ? <Cloud className="h-3.5 w-3.5" /> : <CloudOff className="h-3.5 w-3.5" />}
+                {backupStatus.connected ? 'Drive Connected' : 'Local Snapshots Only'}
+              </span>
+
+              {onBackupNow && (
+                <button
+                  type="button"
+                  onClick={onBackupNow}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 dark:bg-sky-400 dark:text-slate-950"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Backup Now
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-900/60">
+              <p className="font-semibold text-slate-700 dark:text-slate-300">SQLite Database Path</p>
+              <p className="font-mono-num mt-1 break-all text-[11px] text-slate-500 dark:text-slate-400">
+                {backupStatus.dbPath}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-900/60">
+              <p className="font-semibold text-slate-700 dark:text-slate-300">Change Detection (SHA-256)</p>
+              <p className="font-mono-num mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Current: {backupStatus.currentHash.slice(0, 12)}… •{' '}
+                {backupStatus.hasUnsyncedChanges ? 'Changes pending backup' : 'In sync'}
+              </p>
+            </div>
+          </div>
+
+          <p className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+            {backupStatus.lastStatusMessage}
+          </p>
+
+          {!backupStatus.connected && onConnectDrive && (
+            <form onSubmit={handleConnectDrive} className="mt-4 space-y-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Connect Google Drive for 24h Cloud Backups (`drive.file` scope)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={driveClientId}
+                  onChange={(e) => setDriveClientId(e.target.value)}
+                  placeholder="Google OAuth Desktop Client ID..."
+                  className="min-w-56 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+                <input
+                  type="password"
+                  value={driveClientSecret}
+                  onChange={(e) => setDriveClientSecret(e.target.value)}
+                  placeholder="Client Secret (if required)"
+                  className="w-48 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={driveBusy || !driveClientId.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-400 dark:text-slate-950"
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  {driveBusy ? 'Authorizing...' : 'Connect Google Drive'}
+                </button>
+              </div>
+              {driveError && (
+                <p className="text-xs text-rose-600 dark:text-rose-400">{driveError}</p>
+              )}
+            </form>
+          )}
+
+          {backupStatus.connected && onDisconnectDrive && (
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                onClick={onDisconnectDrive}
+                className="text-xs font-medium text-slate-500 underline hover:text-rose-600 dark:text-slate-400"
+              >
+                Disconnect Google Drive
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Encrypted Storage Vault & Retention Controls */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
+        <div className="flex items-center gap-2.5">
+          <HardDrive className="h-5 w-5 text-indigo-600 dark:text-sky-400" />
+          <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+            Zero-Cost Encrypted Storage Vault
+          </h3>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+              <Lock className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              AES-256-GCM Envelope
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Per-household Data Encryption Key before writing to private vault storage.
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              60-Second Signed URLs
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Zero public bucket access. Viewing originals issues ephemeral 60s URLs after RLS check.
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+            <div className="pr-2">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Auto-Purge Raw PDFs
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Delete raw statements right after AI JSON extraction
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={household.autoPurgeRawStatements}
+              onClick={onToggleAutoPurge}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition ${
+                household.autoPurgeRawStatements
+                  ? 'bg-emerald-600 dark:bg-emerald-400'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition mt-0.5 ${
+                  household.autoPurgeRawStatements ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

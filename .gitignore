@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-electron/
+dist-mac/
+.env
+.env.*
+*.log
+.DS_Store
+android/app/build/
+android/.gradle/
+android/build/
+android/local.properties

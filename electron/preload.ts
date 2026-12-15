@@ -1,0 +1,22 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+contextBridge.exposeInMainWorld('betaBDesktop', {
+  isDesktop: true,
+  getState: () => ipcRenderer.invoke('betaB:getState'),
+  addTransaction: (tx: unknown) => ipcRenderer.invoke('betaB:addTransaction', tx),
+  resolveDuplicate: (txId: string, action: 'merge' | 'keep') =>
+    ipcRenderer.invoke('betaB:resolveDuplicate', txId, action),
+  addMember: (member: unknown) => ipcRenderer.invoke('betaB:addMember', member),
+  removeMember: (id: string) => ipcRenderer.invoke('betaB:removeMember', id),
+  updateBudgetLimit: (id: string, newLimit: number) =>
+    ipcRenderer.invoke('betaB:updateBudgetLimit', id, newLimit),
+  resetAiBudgets: () => ipcRenderer.invoke('betaB:resetAiBudgets'),
+  toggleAutoPurge: () => ipcRenderer.invoke('betaB:toggleAutoPurge'),
+  setGmailLastSync: (iso: string) => ipcRenderer.invoke('betaB:setGmailLastSync', iso),
+  saveDocument: (input: unknown) => ipcRenderer.invoke('betaB:saveDocument', input),
+  getBackupStatus: () => ipcRenderer.invoke('betaB:getBackupStatus'),
+  backupNow: (force?: boolean) => ipcRenderer.invoke('betaB:backupNow', force),
+  connectGoogleDrive: (clientId: string, clientSecret?: string) =>
+    ipcRenderer.invoke('betaB:connectGoogleDrive', clientId, clientSecret),
+  disconnectGoogleDrive: () => ipcRenderer.invoke('betaB:disconnectGoogleDrive'),
+});

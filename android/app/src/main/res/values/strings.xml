@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BETA-B</string>
+    <string name="title_activity_main">BETA-B</string>
+    <string name="package_name">com.betab.app</string>
+    <string name="custom_url_scheme">com.betab.app</string>
+</resources>
