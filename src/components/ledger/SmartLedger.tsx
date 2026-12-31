@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronRight, HelpCircle, Layers, Search, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, ChevronRight, FileText, HelpCircle, Layers, Search, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ASSIGNABLE_CATEGORIES } from '../../lib/categories';
 import { formatCAD } from '../../lib/format';
@@ -29,7 +29,8 @@ export function SmartLedger({
     return (
       tx.merchantClean.toLowerCase().includes(q) ||
       tx.category.toLowerCase().includes(q) ||
-      tx.accountLabel.toLowerCase().includes(q)
+      tx.accountLabel.toLowerCase().includes(q) ||
+      (tx.sourceFileName?.toLowerCase().includes(q) ?? false)
     );
   });
 
@@ -152,9 +153,20 @@ export function SmartLedger({
                     )}
                   </div>
 
-                  <p className="font-mono-num mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    {tx.txDate} • {tx.accountLabel}
-                    {tx.taxAmount > 0 && ` • HST ${formatCAD(tx.taxAmount)}`}
+                  <p className="font-mono-num mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span>
+                      {tx.txDate} • {tx.accountLabel}
+                      {tx.taxAmount > 0 && ` • HST ${formatCAD(tx.taxAmount)}`}
+                    </span>
+                    {tx.sourceFileName && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                        title={`Extracted from ${tx.sourceFileName}`}
+                      >
+                        <FileText className="h-3 w-3 shrink-0" />
+                        {tx.sourceFileName}
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>

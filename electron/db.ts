@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS beta_b_transactions (
   tx_date TEXT NOT NULL,
   has_receipt INTEGER NOT NULL DEFAULT 0,
   has_statement INTEGER NOT NULL DEFAULT 0,
+  source_file_name TEXT,
   merged_source_badge TEXT,
   line_items TEXT NOT NULL DEFAULT '[]',
   needs_duplicate_review INTEGER NOT NULL DEFAULT 0,
@@ -266,6 +267,11 @@ export class LocalDatabase {
     } catch {
       // Column already exists
     }
+    try {
+      this.requireDb().run('ALTER TABLE beta_b_transactions ADD COLUMN source_file_name TEXT');
+    } catch {
+      // Column already exists
+    }
     this.seedIfEmpty();
     this.persist();
   }
@@ -414,6 +420,7 @@ export class LocalDatabase {
       txDate: String(r.tx_date),
       hasReceipt: Boolean(r.has_receipt),
       hasStatement: Boolean(r.has_statement),
+      sourceFileName: r.source_file_name ? String(r.source_file_name) : undefined,
       mergedSourceBadge: r.merged_source_badge ? String(r.merged_source_badge) : undefined,
       lineItems: JSON.parse(String(r.line_items || '[]')),
       needsDuplicateReview: Boolean(r.needs_duplicate_review),
@@ -502,9 +509,9 @@ export class LocalDatabase {
       `INSERT INTO beta_b_transactions (
         id, household_id, member_id, account_id, account_label, visibility, tx_type,
         merchant_raw, merchant_clean, category, savings_bucket, amount, tax_amount, tx_date,
-        has_receipt, has_statement, merged_source_badge, line_items, needs_duplicate_review,
+        has_receipt, has_statement, source_file_name, merged_source_badge, line_items, needs_duplicate_review,
         dedupe_confidence, dedupe_reason
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         tx.id,
         'hh-local-001',
@@ -522,6 +529,7 @@ export class LocalDatabase {
         tx.txDate,
         tx.hasReceipt ? 1 : 0,
         tx.hasStatement ? 1 : 0,
+        tx.sourceFileName ?? null,
         tx.mergedSourceBadge ?? null,
         JSON.stringify(tx.lineItems ?? []),
         tx.needsDuplicateReview ? 1 : 0,

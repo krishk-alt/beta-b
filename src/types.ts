@@ -76,6 +76,7 @@ export interface Transaction {
   txDate: string; // YYYY-MM-DD
   hasReceipt: boolean;
   hasStatement: boolean;
+  sourceFileName?: string;
   mergedSourceBadge?: string;
   lineItems: LineItem[];
   needsDuplicateReview: boolean;

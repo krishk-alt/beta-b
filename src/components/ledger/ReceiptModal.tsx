@@ -37,6 +37,11 @@ export function ReceiptModal({
               <p className="font-mono-num text-xs text-slate-500 dark:text-slate-400">
                 {transaction.txDate} • {transaction.accountLabel} • {member?.displayName ?? 'Household'}
               </p>
+              {transaction.sourceFileName && (
+                <p className="mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Source statement: <span className="font-semibold text-slate-700 dark:text-slate-200">{transaction.sourceFileName}</span>
+                </p>
+              )}
             </div>
           </div>
           <button

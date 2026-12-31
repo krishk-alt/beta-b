@@ -309,7 +309,8 @@ export class LocalLlmService {
       fallbackMemberId,
       accountLabel ?? fileName,
       learnedRules,
-      onChunkProgress
+      onChunkProgress,
+      fileName
     );
   }
 
@@ -363,7 +364,8 @@ export class LocalLlmService {
     fallbackMemberId: string,
     accountLabel = 'Uploaded Statement',
     learnedRules: MerchantRule[] = [],
-    onChunkProgress?: (chunkIndex: number, totalChunks: number) => void
+    onChunkProgress?: (chunkIndex: number, totalChunks: number) => void,
+    sourceFileName?: string
   ): Promise<ParsedStatementResult> {
     // Split on line boundaries (~2,500 chars/chunk) so transactions aren't cut mid-line
     // and each 14B inference completes quickly without timing out.
@@ -430,7 +432,10 @@ export class LocalLlmService {
         ? `You are BETA-B's Canadian financial statement validator and parser.
 First, determine if this document is a genuine bank, credit card, investment, or registered account (TFSA/RRSP/RESP) statement. If it is NOT a financial statement (e.g. a resume, article, manual, random text, or unrelated document), set "is_statement": false and explain why in "rejection_reason".
 If it IS a statement, also extract "account_info" (account_name, institution, last4, bucket_type from ["TFSA","RRSP","RESP","Investments","Checking","Savings","Credit Card"], owner_name as printed on the statement, ending_balance as number or null, estimated_monthly_income as number or null based ONLY on employer payroll/salary direct-deposit inflows), "transactions", and any "loans" (cash advances / promo APR balances with APRs and promo end dates).
-IMPORTANT: Classify as tx_type="income" and category="Income" ONLY when the credit is a direct deposit / payroll / salary from an employer. Do NOT classify interest, refunds, cash back, government credits, or personal Interac e-transfers as employer income (use "Internal Transfer" for e-transfers/refunds).
+IMPORTANT:
+- Classify as tx_type="income" and category="Income" ONLY when the credit is a direct deposit / payroll / salary from an employer. Do NOT classify interest, refunds, cash back, government credits, or personal Interac e-transfers as employer income (use "Internal Transfer" for e-transfers/refunds).
+- ONLY extract individual dated line-item transactions from the Transaction Details / Account Activity section.
+- STRICTLY IGNORE summary sections such as Personal Spending Summary, Year-to-Date / Annual Spending Summary, Spending by Category, Account Summary, Previous Balance, New Balance, Total Purchases, Total Payments, Rewards/Points Summary, and Interest Rate tables. Do NOT turn summary totals into transactions.
 Category guide:
 - Groceries: supermarkets, Costco, Loblaws, No Frills, Metro, Sobeys, FreshCo
 - Dining: restaurants, coffee shops (Tim Hortons, Starbucks), Uber Eats, DoorDash
@@ -453,8 +458,9 @@ Return JSON:
 }
 Classify credit card bill payments or internal transfers as tx_type="transfer" and category="Internal Transfer". Use positive numbers for amount.
 Document text (part 1/${chunks.length}):\n${chunks[c]}`
-        : `Extract transactions${hasLoanKeywords ? ' and any cash advances / promo APR loans' : ''} from this Canadian statement continuation into JSON:
-{ ${hasLoanKeywords ? '"loans": [ { "loan_type": "cash_advance|promo_apr_balance|balance_transfer", "principal_amount": number, "promo_apr": number, "regular_apr": number, "promo_end_date": "YYYY-MM-DD" | null, "notes": "string" } ], ' : ''}"transactions": [ { "tx_date": "YYYY-MM-DD", "merchant_raw": "string", "merchant_clean": "string", "tx_type": "income|expense|transfer|savings_contribution", "category": "Groceries|Kids & School|Utilities|Housing|Dining|Auto & Transit|Healthcare|Shopping & Tech|Income|Internal Transfer|Savings Contribution", "amount": number, "tax_amount": number } ] }.
+        : `Extract ONLY individual dated line-item transactions from the Transaction Details / Account Activity section${hasLoanKeywords ? ' (and any cash advances / promo APR loans)' : ''}. STRICTLY IGNORE Personal Spending Summary, Year-to-Date Summary, Account Summary, Total Purchases, Total Payments, or Rewards Summary tables.
+Return JSON:
+{ ${hasLoanKeywords ? '"loans": [ { "loan_type": "cash_advance|promo_apr_balance|balance_transfer", "principal_amount": number, "promo_apr": number, "regular_apr": number, "promo_end_date": "YYYY-MM-DD" | null, "notes": "string" } ], ' : ''}"transactions": [ { "tx_date": "YYYY-MM-DD", "merchant_raw": "string", "merchant_clean": "string", "tx_type": "income|expense|transfer|savings_contribution", "category": "Groceries|Kids & School|Utilities|Housing|Dining|Auto & Transit|Healthcare|Shopping & Tech|Income|Internal Transfer|Savings Contribution|Uncategorized", "amount": number, "tax_amount": number } ] }.
 Statement text (part ${c + 1}/${chunks.length}):\n${chunks[c]}`;
 
       const parsed = await this.chatJson<{
@@ -535,9 +541,15 @@ Statement text (part ${c + 1}/${chunks.length}):\n${chunks[c]}`;
         ? `${accountInfo.institution} ••${accountInfo.last4}`
         : accountInfo.accountName;
 
+      const summaryLineRe =
+        /^(total purchases|total payments|total credits|total debits|previous balance|new balance|ending balance|opening balance|closing balance|minimum payment|credit limit|available credit|personal spending summary|spending summary|year[- ]to[- ]date|ytd total|annual summary)/i;
+
       for (const [idx, t] of (parsed.transactions ?? []).entries()) {
         const mRaw = t.merchant_raw ?? t.merchant_clean ?? 'Statement Entry';
         const mClean = t.merchant_clean ?? 'Statement Entry';
+        if (summaryLineRe.test(mClean.trim()) || summaryLineRe.test(mRaw.trim())) {
+          continue;
+        }
         const classified = this.classifyMerchant(
           mRaw,
           mClean,
@@ -563,6 +575,7 @@ Statement text (part ${c + 1}/${chunks.length}):\n${chunks[c]}`;
           txDate: t.tx_date && /^\d{4}-\d{2}-\d{2}$/.test(t.tx_date) ? t.tx_date : today,
           hasReceipt: false,
           hasStatement: true,
+          sourceFileName: sourceFileName ?? accountLabel,
           mergedSourceBadge: `Local LLM (${this.config.model})`,
           lineItems: [],
           needsDuplicateReview: false,
