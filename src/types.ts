@@ -144,3 +144,11 @@ export interface MerchantRule {
   category: CategoryType;
   txType: TxType;
 }
+
+export interface FixedCost {
+  id: string;
+  householdId: string;
+  name: string;
+  category: CategoryType;
+  monthlyAmount: number;
+}

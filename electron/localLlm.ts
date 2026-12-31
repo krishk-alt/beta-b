@@ -148,7 +148,7 @@ const CANADIAN_MERCHANT_RULES: Array<{
   },
   {
     keywords: [
-      'PAYROLL', 'SALARY', 'DIRECT DEPOSIT', 'CANADA CHILD BENEFIT', 'GST/HST CREDIT',
+      'PAYROLL', 'SALARY', 'DIRECT DEPOSIT', 'WAGES', 'PAYCHEQUE', 'PAYROLL DEP',
     ],
     category: 'Income',
     txType: 'income',
@@ -429,8 +429,8 @@ export class LocalLlmService {
       const prompt = isFirst
         ? `You are BETA-B's Canadian financial statement validator and parser.
 First, determine if this document is a genuine bank, credit card, investment, or registered account (TFSA/RRSP/RESP) statement. If it is NOT a financial statement (e.g. a resume, article, manual, random text, or unrelated document), set "is_statement": false and explain why in "rejection_reason".
-If it IS a statement, also extract "account_info" (account_name, institution, last4, bucket_type from ["TFSA","RRSP","RESP","Investments","Checking","Savings","Credit Card"], owner_name as printed on the statement, ending_balance as number or null, estimated_monthly_income as number or null based on payroll/salary/direct-deposit inflows, due_date as "YYYY-MM-DD" or null if credit card payment due date is shown, statement_date as "YYYY-MM-DD" or null, minimum_payment as number or 0), "transactions", and any "loans" (cash advances / promo APR balances with APRs and promo end dates).
-Be sure to classify all payroll, salary, direct deposits, government benefits, and interest/dividend credits as tx_type="income" and category="Income".
+If it IS a statement, also extract "account_info" (account_name, institution, last4, bucket_type from ["TFSA","RRSP","RESP","Investments","Checking","Savings","Credit Card"], owner_name as printed on the statement, ending_balance as number or null, estimated_monthly_income as number or null based ONLY on employer payroll/salary direct-deposit inflows), "transactions", and any "loans" (cash advances / promo APR balances with APRs and promo end dates).
+IMPORTANT: Classify as tx_type="income" and category="Income" ONLY when the credit is a direct deposit / payroll / salary from an employer. Do NOT classify interest, refunds, cash back, government credits, or personal Interac e-transfers as employer income (use "Internal Transfer" for e-transfers/refunds).
 Category guide:
 - Groceries: supermarkets, Costco, Loblaws, No Frills, Metro, Sobeys, FreshCo
 - Dining: restaurants, coffee shops (Tim Hortons, Starbucks), Uber Eats, DoorDash

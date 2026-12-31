@@ -1,9 +1,9 @@
-import { Check, Cloud, CloudOff, Cpu, Database, HardDrive, Lock, Pencil, Plus, RefreshCw, ShieldCheck, Tags, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Check, Cloud, CloudOff, Cpu, Database, HardDrive, Lock, Pencil, Plus, Receipt, RefreshCw, ShieldCheck, Tags, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { ASSIGNABLE_CATEGORIES } from '../../lib/categories';
 import type { BackupStatus, LlmMode, LlmStatus } from '../../lib/desktopBridge';
 import { formatCAD } from '../../lib/format';
-import type { CategoryType, HouseholdMember, HouseholdSettings, MemberRole, MerchantRule } from '../../types';
+import type { CategoryType, FixedCost, HouseholdMember, HouseholdSettings, MemberRole, MerchantRule } from '../../types';
 
 interface HouseholdRosterProps {
   household: HouseholdSettings;
@@ -26,6 +26,13 @@ interface HouseholdRosterProps {
   uniqueMerchants?: string[];
   onUpsertMerchantRule?: (pattern: string, category: CategoryType) => void;
   onRemoveMerchantRule?: (ruleId: string) => void;
+  fixedCosts?: FixedCost[];
+  onAddFixedCost?: (input: { name: string; category: CategoryType; monthlyAmount: number }) => void;
+  onUpdateFixedCost?: (
+    id: string,
+    updates: { name?: string; category?: CategoryType; monthlyAmount?: number }
+  ) => void;
+  onRemoveFixedCost?: (id: string) => void;
 }
 
 const AVATAR_PALETTE = ['#059669', '#4F46E5', '#0EA5E9', '#F59E0B', '#EC4899', '#8B5CF6'];
@@ -51,9 +58,20 @@ export function HouseholdRoster({
   uniqueMerchants = [],
   onUpsertMerchantRule,
   onRemoveMerchantRule,
+  fixedCosts = [],
+  onAddFixedCost,
+  onUpdateFixedCost,
+  onRemoveFixedCost,
 }: HouseholdRosterProps) {
   const [rulePattern, setRulePattern] = useState('');
   const [ruleCategory, setRuleCategory] = useState<CategoryType>('Groceries');
+  const [fcName, setFcName] = useState('');
+  const [fcCategory, setFcCategory] = useState<CategoryType>('Utilities');
+  const [fcAmount, setFcAmount] = useState('');
+  const [editingFcId, setEditingFcId] = useState<string | null>(null);
+  const [editFcName, setEditFcName] = useState('');
+  const [editFcCategory, setEditFcCategory] = useState<CategoryType>('Utilities');
+  const [editFcAmount, setEditFcAmount] = useState('');
   const [hhNameDraft, setHhNameDraft] = useState(household.name);
   const [hhSaved, setHhSaved] = useState(false);
 
@@ -322,6 +340,190 @@ export function HouseholdRoster({
           </button>
         </form>
       </section>
+
+      {/* Fixed Monthly Costs (Phone, Internet, Mortgage, Loan Repayments) */}
+      {onAddFixedCost && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Receipt className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                  Fixed Monthly Costs ({fixedCosts.length})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Add recurring monthly obligations (e.g., Phone, Internet, Mortgage, Loan Repayments) and their expense category.
+                </p>
+              </div>
+            </div>
+            <span className="font-mono-num rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+              {formatCAD(fixedCosts.reduce((s, f) => s + f.monthlyAmount, 0))}/mo
+            </span>
+          </div>
+
+          {fixedCosts.length > 0 && (
+            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {fixedCosts.map((fc) => {
+                if (editingFcId === fc.id && onUpdateFixedCost) {
+                  return (
+                    <form
+                      key={fc.id}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        onUpdateFixedCost(fc.id, {
+                          name: editFcName.trim(),
+                          category: editFcCategory,
+                          monthlyAmount: Number(editFcAmount) || 0,
+                        });
+                        setEditingFcId(null);
+                      }}
+                      className="space-y-2 rounded-xl border border-emerald-300 bg-emerald-50/40 p-3 dark:border-emerald-500/40 dark:bg-emerald-500/10"
+                    >
+                      <input
+                        type="text"
+                        required
+                        value={editFcName}
+                        onChange={(e) => setEditFcName(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={editFcCategory}
+                          onChange={(e) => setEditFcCategory(e.target.value as CategoryType)}
+                          className="flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          {ASSIGNABLE_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={editFcAmount}
+                          onChange={(e) => setEditFcAmount(e.target.value)}
+                          className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        />
+                        <button type="submit" className="rounded-lg bg-emerald-600 p-1.5 text-white">
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingFcId(null)}
+                          className="rounded-lg bg-slate-200 p-1.5 text-slate-700 dark:bg-slate-700"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
+
+                return (
+                  <div
+                    key={fc.id}
+                    className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                        {fc.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold dark:bg-slate-800">
+                          {fc.category}
+                        </span>{' '}
+                        • <span className="font-mono-num font-bold">{formatCAD(fc.monthlyAmount)}/mo</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {onUpdateFixedCost && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingFcId(fc.id);
+                            setEditFcName(fc.name);
+                            setEditFcCategory(fc.category);
+                            setEditFcAmount(String(fc.monthlyAmount));
+                          }}
+                          aria-label={`Edit ${fc.name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {onRemoveFixedCost && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFixedCost(fc.id)}
+                          aria-label={`Remove ${fc.name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!fcName.trim()) return;
+              onAddFixedCost({
+                name: fcName.trim(),
+                category: fcCategory,
+                monthlyAmount: Number(fcAmount) || 0,
+              });
+              setFcName('');
+              setFcAmount('');
+            }}
+            className="mt-4 flex flex-wrap gap-2"
+          >
+            <input
+              type="text"
+              required
+              value={fcName}
+              onChange={(e) => setFcName(e.target.value)}
+              placeholder="Fixed cost (e.g. Phone, Internet, Mortgage, Loan)"
+              className="min-w-48 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <select
+              value={fcCategory}
+              onChange={(e) => setFcCategory(e.target.value as CategoryType)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              {ASSIGNABLE_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              required
+              value={fcAmount}
+              onChange={(e) => setFcAmount(e.target.value)}
+              placeholder="Monthly $ (CAD)"
+              className="w-32 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={!fcName.trim()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-400 dark:text-slate-950"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Fixed Cost
+            </button>
+          </form>
+        </section>
+      )}
 
       {/* Merchant Category Rules (Auto-Learning) */}
       {onUpsertMerchantRule && (

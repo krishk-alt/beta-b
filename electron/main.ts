@@ -202,6 +202,24 @@ app.whenReady().then(() => {
     db.removeMerchantRule(ruleId);
     return db.getFullState();
   });
+  ipcMain.handle(
+    'betaB:addFixedCost',
+    (_e, input: { name: string; category: CategoryType; monthlyAmount: number }) => {
+      db.addFixedCost(input);
+      return db.getFullState();
+    }
+  );
+  ipcMain.handle(
+    'betaB:updateFixedCost',
+    (_e, id: string, updates: { name?: string; category?: CategoryType; monthlyAmount?: number }) => {
+      db.updateFixedCost(id, updates);
+      return db.getFullState();
+    }
+  );
+  ipcMain.handle('betaB:removeFixedCost', (_e, id: string) => {
+    db.removeFixedCost(id);
+    return db.getFullState();
+  });
   ipcMain.handle('betaB:removeLoan', (_e, loanId: string) => {
     db.removeLoan(loanId);
     return db.getFullState();

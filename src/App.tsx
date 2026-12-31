@@ -35,6 +35,7 @@ import type {
   CategoryType,
   CreditCardDueDate,
   FinancialAccount,
+  FixedCost,
   HouseholdMember,
   HouseholdSettings,
   LoanItem,
@@ -86,12 +87,15 @@ export function App() {
   const [loans, setLoans] = useState<LoanItem[]>([]);
   const [cardDueDates, setCardDueDates] = useState<CreditCardDueDate[]>([]);
   const [merchantRules, setMerchantRules] = useState<MerchantRule[]>([]);
+  const [fixedCosts, setFixedCosts] = useState<FixedCost[]>([]);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
   const [inboxNotice, setInboxNotice] = useState<string | null>(null);
   const [statementJobs, setStatementJobs] = useState<StatementJob[]>([]);
   const [pausedOnError, setPausedOnError] = useState(false);
+  const [userPaused, setUserPaused] = useState(false);
+  const userPausedRef = useRef(false);
   const [chunkProgress, setChunkProgress] = useState<{
     fileName: string;
     chunkIndex: number;
@@ -128,6 +132,7 @@ export function App() {
     setLoans(state.loans ?? []);
     setCardDueDates(state.cardDueDates ?? []);
     setMerchantRules(state.merchantRules ?? []);
+    setFixedCosts(state.fixedCosts ?? []);
   }
 
   useEffect(() => {
@@ -528,6 +533,43 @@ export function App() {
     }
   }
 
+  async function handleAddFixedCost(input: {
+    name: string;
+    category: CategoryType;
+    monthlyAmount: number;
+  }) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.addFixedCost(input));
+      await refreshBackupStatus();
+    } else {
+      setFixedCosts((prev) => [
+        ...prev,
+        { id: `fc-${Date.now()}`, householdId: household.id, ...input },
+      ]);
+    }
+  }
+
+  async function handleUpdateFixedCost(
+    id: string,
+    updates: { name?: string; category?: CategoryType; monthlyAmount?: number }
+  ) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.updateFixedCost(id, updates));
+      await refreshBackupStatus();
+    } else {
+      setFixedCosts((prev) => prev.map((f) => (f.id === id ? { ...f, ...updates } : f)));
+    }
+  }
+
+  async function handleRemoveFixedCost(id: string) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.removeFixedCost(id));
+      await refreshBackupStatus();
+    } else {
+      setFixedCosts((prev) => prev.filter((f) => f.id !== id));
+    }
+  }
+
   async function handleSetupAdmin(username: string, password: string) {
     if (desktopApi) {
       const res = await desktopApi.setupAdmin(username, password);
@@ -621,7 +663,11 @@ export function App() {
       const ownerNote = parsed.ownerNameMatched
         ? `assigned to ${parsed.ownerNameMatched}`
         : 'Joint/Shared';
-      return `${parsed.transactions.length} txns • ${parsed.account.accountName} (${ownerNote})`;
+      const incomeNote =
+        parsed.monthlyIncomeDetected != null
+          ? ` • Employer income $${parsed.monthlyIncomeDetected.toLocaleString()}/mo (budget matched)`
+          : '';
+      return `${parsed.transactions.length} txns • ${parsed.account.accountName} (${ownerNote})${incomeNote}`;
     }
 
     const vaultRes = await desktopApi.saveDocument({
@@ -645,6 +691,7 @@ export function App() {
     setPausedOnError(false);
 
     while (true) {
+      if (userPausedRef.current) break;
       const nextJob = jobsRef.current.find((j) => j.status === 'pending');
       if (!nextJob) break;
 
@@ -682,8 +729,26 @@ export function App() {
     const updated = [...jobsRef.current, ...newJobs];
     jobsRef.current = updated;
     setStatementJobs(updated);
-    if (!pausedOnError) {
+    if (!pausedOnError && !userPausedRef.current) {
       void runStatementQueue();
+    }
+  }
+
+  function handleToggleQueuePause() {
+    const nextPaused = !userPausedRef.current;
+    userPausedRef.current = nextPaused;
+    setUserPaused(nextPaused);
+    if (!nextPaused && !pausedOnError) {
+      void runStatementQueue();
+    }
+  }
+
+  function handleRemoveJob(jobId: string) {
+    const updated = jobsRef.current.filter((j) => j.id !== jobId || j.status === 'processing');
+    jobsRef.current = updated;
+    setStatementJobs(updated);
+    if (!updated.some((j) => j.status === 'failed')) {
+      setPausedOnError(false);
     }
   }
 
@@ -825,6 +890,7 @@ export function App() {
           <>
             <ProjectionSim
               budgets={budgets}
+              fixedCosts={fixedCosts}
               onUpdateBudgetLimit={(id, newLimit) => {
                 if (desktopApi) {
                   void desktopApi.updateBudgetLimit(id, newLimit).then((next) => {
@@ -955,6 +1021,10 @@ export function App() {
               void handleUpsertMerchantRule(pattern, category)
             }
             onRemoveMerchantRule={(id) => void handleRemoveMerchantRule(id)}
+            fixedCosts={fixedCosts}
+            onAddFixedCost={(input) => void handleAddFixedCost(input)}
+            onUpdateFixedCost={(id, updates) => void handleUpdateFixedCost(id, updates)}
+            onRemoveFixedCost={(id) => void handleRemoveFixedCost(id)}
           />
         )}
       </main>
@@ -975,12 +1045,15 @@ export function App() {
       <StatementQueuePanel
         jobs={statementJobs}
         pausedOnError={pausedOnError}
+        userPaused={userPaused}
         progressPercent={queueProgressPercent}
         chunkNote={
           chunkProgress
             ? `Part ${chunkProgress.chunkIndex}/${chunkProgress.totalChunks}`
             : null
         }
+        onTogglePause={handleToggleQueuePause}
+        onRemoveJob={handleRemoveJob}
         onRetryFailed={handleRetryFailedJob}
         onSkipFailed={handleSkipFailedJob}
         onCancelRemaining={handleCancelRemainingJobs}

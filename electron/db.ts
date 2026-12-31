@@ -9,6 +9,7 @@ import type {
   CategoryType,
   CreditCardDueDate,
   FinancialAccount,
+  FixedCost,
   HouseholdMember,
   HouseholdSettings,
   LoanItem,
@@ -28,6 +29,7 @@ export interface LocalDbState {
   loans: LoanItem[];
   cardDueDates: CreditCardDueDate[];
   merchantRules: MerchantRule[];
+  fixedCosts: FixedCost[];
   dbPath: string;
   dbHash: string;
 }
@@ -72,7 +74,8 @@ CREATE TABLE IF NOT EXISTS beta_b_accounts (
   bucket_type TEXT NOT NULL,
   current_balance REAL NOT NULL DEFAULT 0,
   annual_limit REAL,
-  ytd_contribution REAL
+  ytd_contribution REAL,
+  updated_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS beta_b_documents (
@@ -165,6 +168,15 @@ CREATE TABLE IF NOT EXISTS beta_b_merchant_rules (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(household_id, merchant_pattern)
 );
+
+CREATE TABLE IF NOT EXISTS beta_b_fixed_costs (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES beta_b_households(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  monthly_amount REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
 
 export interface VaultSaveInput {
@@ -246,6 +258,11 @@ export class LocalDatabase {
     this.requireDb().run(SCHEMA_SQL);
     try {
       this.requireDb().run('ALTER TABLE beta_b_documents ADD COLUMN storage_key TEXT');
+    } catch {
+      // Column already exists
+    }
+    try {
+      this.requireDb().run('ALTER TABLE beta_b_accounts ADD COLUMN updated_at TEXT');
     } catch {
       // Column already exists
     }
@@ -455,6 +472,16 @@ export class LocalDatabase {
       txType: r.tx_type as TxType,
     }));
 
+    const fixedCosts = this.queryAll<Record<string, unknown>>(
+      'SELECT * FROM beta_b_fixed_costs ORDER BY created_at ASC'
+    ).map((r) => ({
+      id: String(r.id),
+      householdId: String(r.household_id),
+      name: String(r.name),
+      category: r.category as CategoryType,
+      monthlyAmount: Number(r.monthly_amount),
+    }));
+
     return {
       household,
       members,
@@ -464,6 +491,7 @@ export class LocalDatabase {
       loans,
       cardDueDates,
       merchantRules,
+      fixedCosts,
       dbPath: this.dbPath,
       dbHash: this.getDatabaseHash(),
     };
@@ -956,11 +984,67 @@ export class LocalDatabase {
     }
   }
 
+  public addFixedCost(input: { name: string; category: CategoryType; monthlyAmount: number }): void {
+    const cleanName = input.name.trim();
+    if (!cleanName) return;
+    this.requireDb().run(
+      `INSERT INTO beta_b_fixed_costs (id, household_id, name, category, monthly_amount)
+       VALUES (?, 'hh-local-001', ?, ?, ?)`,
+      [
+        `fc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        cleanName,
+        input.category,
+        Math.max(0, Number(input.monthlyAmount) || 0),
+      ]
+    );
+    this.persist();
+  }
+
+  public updateFixedCost(
+    id: string,
+    updates: { name?: string; category?: CategoryType; monthlyAmount?: number }
+  ): void {
+    const existing = this.queryAll<Record<string, unknown>>(
+      `SELECT * FROM beta_b_fixed_costs WHERE id = ? LIMIT 1`,
+      [id]
+    )[0];
+    if (!existing) return;
+
+    const name = updates.name?.trim() || String(existing.name);
+    const category = updates.category ?? (existing.category as CategoryType);
+    const monthlyAmount =
+      updates.monthlyAmount !== undefined
+        ? Math.max(0, Number(updates.monthlyAmount) || 0)
+        : Number(existing.monthly_amount);
+
+    this.requireDb().run(
+      `UPDATE beta_b_fixed_costs SET name = ?, category = ?, monthly_amount = ? WHERE id = ?`,
+      [name, category, monthlyAmount, id]
+    );
+    this.persist();
+  }
+
+  public removeFixedCost(id: string): void {
+    this.requireDb().run(`DELETE FROM beta_b_fixed_costs WHERE id = ?`, [id]);
+    this.persist();
+  }
+
   public recalculateMemberMonthlyIncome(memberId: string, fallbackEstimate: number | null): number | null {
+    // Only count direct deposits from an employer (exclude interest, refunds, e-transfers, government credits)
     const rows = this.queryAll<{ ym: string; total: number }>(
       `SELECT substr(tx_date, 1, 7) as ym, SUM(amount) as total
        FROM beta_b_transactions
-       WHERE member_id = ? AND tx_type = 'income' AND amount > 0
+       WHERE member_id = ?
+         AND tx_type = 'income'
+         AND amount > 0
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%INTEREST%'
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%REFUND%'
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%CASHBACK%'
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%E-TRANSFER%'
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%INTERAC%'
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%GST%'
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%HST%'
+         AND UPPER(merchant_clean || ' ' || merchant_raw) NOT LIKE '%CCB%'
        GROUP BY substr(tx_date, 1, 7)`,
       [memberId]
     );
@@ -975,10 +1059,50 @@ export class LocalDatabase {
         avg,
         memberId,
       ]);
-      this.persist();
+
+      // Automatically set total monthly budget equal to total household employer income
+      const hhIncomeRow = this.queryAll<{ total: number }>(
+        `SELECT SUM(monthly_income) as total FROM beta_b_members`
+      )[0];
+      const totalHouseholdIncome = Math.round(Number(hhIncomeRow?.total ?? avg));
+      this.rebalanceBudgetsToIncome(totalHouseholdIncome);
       return avg;
     }
     return null;
+  }
+
+  public rebalanceBudgetsToIncome(totalMonthlyIncome: number): void {
+    if (totalMonthlyIncome <= 0) return;
+
+    const fixedRow = this.queryAll<{ total: number }>(
+      `SELECT SUM(monthly_amount) as total FROM beta_b_fixed_costs`
+    )[0];
+    const totalFixed = Math.round(Number(fixedRow?.total ?? 0));
+    const availableForBudgets = Math.max(0, totalMonthlyIncome - totalFixed);
+
+    const budgets = this.queryAll<{ id: string; monthly_limit: number }>(
+      `SELECT id, monthly_limit FROM beta_b_budgets ORDER BY monthly_limit DESC`
+    );
+    if (budgets.length === 0) return;
+
+    const currentSum = budgets.reduce((s, b) => s + Math.max(1, Number(b.monthly_limit)), 0);
+    let allocated = 0;
+
+    budgets.forEach((b, idx) => {
+      let nextLimit: number;
+      if (idx === budgets.length - 1) {
+        nextLimit = Math.max(0, availableForBudgets - allocated);
+      } else {
+        const share = Math.max(1, Number(b.monthly_limit)) / currentSum;
+        nextLimit = Math.round(availableForBudgets * share);
+        allocated += nextLimit;
+      }
+      this.requireDb().run(
+        `UPDATE beta_b_budgets SET monthly_limit = ?, ai_recommended_limit = ?, is_ai_generated = 1 WHERE id = ?`,
+        [nextLimit, nextLimit, b.id]
+      );
+    });
+    this.persist();
   }
 
   public saveDocumentToVault(input: VaultSaveInput): VaultSaveResult {

@@ -38,6 +38,10 @@ contextBridge.exposeInMainWorld('betaBDesktop', {
   upsertMerchantRule: (pattern: string, category: string, applyToExisting = true) =>
     ipcRenderer.invoke('betaB:upsertMerchantRule', pattern, category, applyToExisting),
   removeMerchantRule: (ruleId: string) => ipcRenderer.invoke('betaB:removeMerchantRule', ruleId),
+  addFixedCost: (input: unknown) => ipcRenderer.invoke('betaB:addFixedCost', input),
+  updateFixedCost: (id: string, updates: unknown) =>
+    ipcRenderer.invoke('betaB:updateFixedCost', id, updates),
+  removeFixedCost: (id: string) => ipcRenderer.invoke('betaB:removeFixedCost', id),
   saveDocument: (input: unknown) => ipcRenderer.invoke('betaB:saveDocument', input),
   getBackupStatus: () => ipcRenderer.invoke('betaB:getBackupStatus'),
   backupNow: (force?: boolean) => ipcRenderer.invoke('betaB:backupNow', force),

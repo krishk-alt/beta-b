@@ -3,6 +3,7 @@ import type {
   CategoryType,
   CreditCardDueDate,
   FinancialAccount,
+  FixedCost,
   HouseholdMember,
   HouseholdSettings,
   LoanItem,
@@ -19,6 +20,7 @@ export interface LocalDbState {
   loans: LoanItem[];
   cardDueDates: CreditCardDueDate[];
   merchantRules: MerchantRule[];
+  fixedCosts: FixedCost[];
   dbPath: string;
   dbHash: string;
 }
@@ -138,6 +140,16 @@ export interface BetaBDesktopApi {
     applyToExisting?: boolean
   ) => Promise<LocalDbState>;
   removeMerchantRule: (ruleId: string) => Promise<LocalDbState>;
+  addFixedCost: (input: {
+    name: string;
+    category: CategoryType;
+    monthlyAmount: number;
+  }) => Promise<LocalDbState>;
+  updateFixedCost: (
+    id: string,
+    updates: { name?: string; category?: CategoryType; monthlyAmount?: number }
+  ) => Promise<LocalDbState>;
+  removeFixedCost: (id: string) => Promise<LocalDbState>;
   saveDocument: (input: VaultSaveInput) => Promise<VaultSaveResult>;
   getBackupStatus: () => Promise<BackupStatus>;
   backupNow: (force?: boolean) => Promise<BackupStatus>;

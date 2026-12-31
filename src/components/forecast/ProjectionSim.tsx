@@ -11,10 +11,11 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCAD } from '../../lib/format';
-import type { BudgetItem, FinancialAccount } from '../../types';
+import type { BudgetItem, FinancialAccount, FixedCost } from '../../types';
 
 interface ProjectionSimProps {
   budgets: BudgetItem[];
+  fixedCosts?: FixedCost[];
   onUpdateBudgetLimit: (id: string, newLimit: number) => void;
   onAutoGenerateBudgets: () => Promise<string | void> | void;
   accounts: FinancialAccount[];
@@ -27,6 +28,7 @@ interface ProjectionSimProps {
 
 export function ProjectionSim({
   budgets,
+  fixedCosts = [],
   onUpdateBudgetLimit,
   onAutoGenerateBudgets,
   accounts,
@@ -38,7 +40,8 @@ export function ProjectionSim({
   const [monthlyExtraSavings, setMonthlyExtraSavings] = useState(400);
   const [aiBannerMsg, setAiBannerMsg] = useState<string | null>(null);
 
-  const totalMonthlyBudget = budgets.reduce((s, b) => s + b.monthlyLimit, 0);
+  const totalFixedMonthly = fixedCosts.reduce((s, f) => s + f.monthlyAmount, 0);
+  const totalMonthlyBudget = budgets.reduce((s, b) => s + b.monthlyLimit, 0) + totalFixedMonthly;
   const totalAiBaseline = budgets.reduce((s, b) => s + b.aiRecommendedLimit, 0);
   const monthlySavings = Math.max(0, totalAiBaseline - totalMonthlyBudget) + monthlyExtraSavings;
   const startingSavings = useMemo(
@@ -193,6 +196,11 @@ export function ProjectionSim({
             <div className="rounded-xl bg-indigo-50 px-3 py-1.5 text-[11px] text-indigo-800 dark:bg-sky-500/15 dark:text-sky-300">
               5-Yr Total Expenses:{' '}
               <strong className="font-mono-num">{formatCAD(fiveYearTotalExpenses)}</strong>
+              {totalFixedMonthly > 0 && (
+                <span className="ml-1.5 opacity-80">
+                  (incl. {formatCAD(totalFixedMonthly)}/mo fixed)
+                </span>
+              )}
             </div>
           </div>
 

@@ -5,6 +5,8 @@ import {
   ChevronUp,
   Clock,
   Loader2,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
   SkipForward,
@@ -23,8 +25,11 @@ export interface StatementJob {
 interface StatementQueuePanelProps {
   jobs: StatementJob[];
   pausedOnError: boolean;
+  userPaused: boolean;
   progressPercent: number;
   chunkNote?: string | null;
+  onTogglePause: () => void;
+  onRemoveJob: (jobId: string) => void;
   onRetryFailed: () => void;
   onSkipFailed: () => void;
   onCancelRemaining: () => void;
@@ -35,8 +40,11 @@ interface StatementQueuePanelProps {
 export function StatementQueuePanel({
   jobs,
   pausedOnError,
+  userPaused,
   progressPercent,
   chunkNote,
+  onTogglePause,
+  onRemoveJob,
   onRetryFailed,
   onSkipFailed,
   onCancelRemaining,
@@ -90,6 +98,8 @@ export function StatementQueuePanel({
             <p className="truncate font-display text-xs font-bold text-slate-900 dark:text-slate-50">
               {pausedOnError
                 ? 'Statement Processing Paused (Error)'
+                : userPaused
+                ? `Queue Paused (${progressPercent}%)`
                 : isFinished
                 ? `Completed (${successCount}/${jobs.length} succeeded)`
                 : `Processing Statements (${progressPercent}%)`}
@@ -97,6 +107,8 @@ export function StatementQueuePanel({
             <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
               {pausedOnError
                 ? `Stopped on ${failedJob?.fileName ?? 'error'} — awaiting your action`
+                : userPaused
+                ? `${pendingCount} statement${pendingCount === 1 ? '' : 's'} waiting — click Resume to continue`
                 : activeJob
                 ? `${activeJob.fileName}${chunkNote ? ` • ${chunkNote}` : ''}`
                 : `${successCount} succeeded • ${jobs.filter((j) => j.status === 'failed').length} failed`}
@@ -126,6 +138,24 @@ export function StatementQueuePanel({
           >
             <Plus className="h-3 w-3" /> Add
           </button>
+          {(activeJob || pendingCount > 0) && !pausedOnError && (
+            <button
+              type="button"
+              onClick={onTogglePause}
+              title={userPaused ? 'Resume queue' : 'Pause queue'}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {userPaused ? (
+                <>
+                  <Play className="h-3 w-3 text-emerald-600" /> Resume
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3 text-amber-600" /> Pause
+                </>
+              )}
+            </button>
+          )}
           <span className="font-mono-num rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
             {progressPercent}%
           </span>
@@ -178,17 +208,30 @@ export function StatementQueuePanel({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate font-semibold">{job.fileName}</span>
-                <span className="shrink-0 text-[10px] font-bold uppercase">
-                  {job.status === 'processing' && 'Scanning...'}
-                  {job.status === 'success' && 'Success'}
-                  {job.status === 'failed' && 'Failed'}
-                  {job.status === 'skipped' && 'Skipped'}
-                  {job.status === 'pending' && (
-                    <span className="inline-flex items-center gap-1 text-slate-400">
-                      <Clock className="h-3 w-3" /> Queued
-                    </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase">
+                    {job.status === 'processing' && 'Scanning...'}
+                    {job.status === 'success' && 'Success'}
+                    {job.status === 'failed' && 'Failed'}
+                    {job.status === 'skipped' && 'Skipped'}
+                    {job.status === 'pending' && (
+                      <span className="inline-flex items-center gap-1 text-slate-400">
+                        <Clock className="h-3 w-3" /> Queued
+                      </span>
+                    )}
+                  </span>
+                  {job.status !== 'processing' && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveJob(job.id)}
+                      aria-label={`Remove ${job.fileName} from queue`}
+                      title="Remove from queue"
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-rose-600 dark:hover:bg-slate-800"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
                   )}
-                </span>
+                </div>
               </div>
               {job.message && (
                 <p className="mt-0.5 text-[11px] opacity-90">{job.message}</p>
