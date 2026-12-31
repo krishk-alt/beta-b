@@ -271,11 +271,15 @@ export function App() {
       if (tx.txType === 'income') b.income += tx.amount;
       else if (tx.txType === 'expense') b.expenses += tx.amount;
     }
+    const totalFixed = fixedCosts.reduce((s, f) => s + f.monthlyAmount, 0);
+    if (totalFixed > 0 && buckets.length > 0) {
+      buckets[buckets.length - 1].expenses += totalFixed;
+    }
     for (const b of buckets) {
       b.savings = Math.max(0, Math.round(b.income - b.expenses));
     }
     return buckets.map(({ month, income, expenses, savings }) => ({ month, income, expenses, savings }));
-  }, [isLocalOrConfigured, scopedTransactions]);
+  }, [isLocalOrConfigured, scopedTransactions, fixedCosts]);
 
   const reviewCount = useMemo(
     () => transactions.filter((t) => t.needsDuplicateReview).length,
@@ -851,7 +855,11 @@ export function App() {
               scopeScale={isLocalOrConfigured ? 1 : scopeScale}
               isDark={isDark}
             />
-            <SavingsBuckets transactions={scopedTransactions} budgets={budgets} />
+            <SavingsBuckets
+              transactions={scopedTransactions}
+              budgets={budgets}
+              fixedCosts={fixedCosts}
+            />
             <LoanRepaymentCard
               loans={scopedLoans}
               onRecordPayment={(id, amt) => void handleRecordLoanPayment(id, amt)}

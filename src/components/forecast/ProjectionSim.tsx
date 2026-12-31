@@ -40,8 +40,19 @@ export function ProjectionSim({
   const [monthlyExtraSavings, setMonthlyExtraSavings] = useState(400);
   const [aiBannerMsg, setAiBannerMsg] = useState<string | null>(null);
 
+  const fixedByCategory = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const fc of fixedCosts) {
+      map.set(fc.category, (map.get(fc.category) ?? 0) + fc.monthlyAmount);
+    }
+    return map;
+  }, [fixedCosts]);
+
   const totalFixedMonthly = fixedCosts.reduce((s, f) => s + f.monthlyAmount, 0);
-  const totalMonthlyBudget = budgets.reduce((s, b) => s + b.monthlyLimit, 0) + totalFixedMonthly;
+  const totalMonthlyBudget = budgets.reduce((s, b) => {
+    const floor = fixedByCategory.get(b.category) ?? 0;
+    return s + Math.max(floor, b.monthlyLimit);
+  }, 0);
   const totalAiBaseline = budgets.reduce((s, b) => s + b.aiRecommendedLimit, 0);
   const monthlySavings = Math.max(0, totalAiBaseline - totalMonthlyBudget) + monthlyExtraSavings;
   const startingSavings = useMemo(
@@ -131,27 +142,41 @@ export function ProjectionSim({
           </p>
 
           <div className="mt-4 space-y-4">
-            {budgets.map((b) => (
-              <div key={b.id}>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {b.category}
-                  </span>
-                  <span className="font-mono-num font-bold text-slate-900 dark:text-slate-50">
-                    {formatCAD(b.monthlyLimit)}
-                  </span>
+            {budgets.map((b) => {
+              const fixedFloor = fixedByCategory.get(b.category) ?? 0;
+              const effectiveLimit = Math.max(fixedFloor, b.monthlyLimit);
+              const sliderMin = fixedFloor > 0 ? fixedFloor : Math.max(50, Math.round(b.aiRecommendedLimit * 0.5));
+              const sliderMax = Math.max(sliderMin + 500, Math.round(b.aiRecommendedLimit * 2), effectiveLimit);
+
+              return (
+                <div key={b.id}>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {b.category}
+                      {fixedFloor > 0 && (
+                        <span className="ml-1.5 text-[10px] font-normal text-emerald-700 dark:text-emerald-400">
+                          (Fixed min: {formatCAD(fixedFloor)})
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono-num font-bold text-slate-900 dark:text-slate-50">
+                      {formatCAD(effectiveLimit)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={sliderMin}
+                    max={sliderMax}
+                    step={10}
+                    value={effectiveLimit}
+                    onChange={(e) =>
+                      onUpdateBudgetLimit(b.id, Math.max(fixedFloor, Number(e.target.value)))
+                    }
+                    className="mt-1.5 h-1.5 w-full cursor-pointer accent-emerald-600 dark:accent-emerald-400"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={Math.max(50, Math.round(b.aiRecommendedLimit * 0.5))}
-                  max={Math.max(500, Math.round(b.aiRecommendedLimit * 2))}
-                  step={10}
-                  value={b.monthlyLimit}
-                  onChange={(e) => onUpdateBudgetLimit(b.id, Number(e.target.value))}
-                  className="mt-1.5 h-1.5 w-full cursor-pointer accent-emerald-600 dark:accent-emerald-400"
-                />
-              </div>
-            ))}
+              );
+            })}
 
             <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
               <div className="flex items-center justify-between text-xs">

@@ -730,8 +730,21 @@ export class LocalDatabase {
   }
 
   public updateBudgetLimit(id: string, newLimit: number): void {
+    const budget = this.queryAll<{ category: string }>(
+      `SELECT category FROM beta_b_budgets WHERE id = ? LIMIT 1`,
+      [id]
+    )[0];
+    let clamped = Math.max(0, newLimit);
+    if (budget) {
+      const fixedRow = this.queryAll<{ total: number }>(
+        `SELECT SUM(monthly_amount) as total FROM beta_b_fixed_costs WHERE category = ?`,
+        [budget.category]
+      )[0];
+      const fixedFloor = Number(fixedRow?.total ?? 0);
+      clamped = Math.max(fixedFloor, clamped);
+    }
     this.requireDb().run(`UPDATE beta_b_budgets SET monthly_limit = ?, is_ai_generated = 0 WHERE id = ?`, [
-      newLimit,
+      clamped,
       id,
     ]);
     this.persist();
@@ -984,6 +997,34 @@ export class LocalDatabase {
     }
   }
 
+  private syncBudgetFloorForCategory(category: CategoryType): void {
+    const fixedRow = this.queryAll<{ total: number }>(
+      `SELECT SUM(monthly_amount) as total FROM beta_b_fixed_costs WHERE category = ?`,
+      [category]
+    )[0];
+    const fixedFloor = Number(fixedRow?.total ?? 0);
+
+    const existingBudget = this.queryAll<{ id: string; monthly_limit: number }>(
+      `SELECT id, monthly_limit FROM beta_b_budgets WHERE category = ? LIMIT 1`,
+      [category]
+    )[0];
+
+    if (existingBudget) {
+      if (Number(existingBudget.monthly_limit) < fixedFloor) {
+        this.requireDb().run(
+          `UPDATE beta_b_budgets SET monthly_limit = ? WHERE id = ?`,
+          [fixedFloor, existingBudget.id]
+        );
+      }
+    } else if (fixedFloor > 0) {
+      this.requireDb().run(
+        `INSERT INTO beta_b_budgets (id, household_id, category, monthly_limit, ai_recommended_limit, current_spend, is_ai_generated)
+         VALUES (?, 'hh-local-001', ?, ?, ?, 0, 0)`,
+        [`bdg-${category.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now()}`, category, fixedFloor, fixedFloor]
+      );
+    }
+  }
+
   public addFixedCost(input: { name: string; category: CategoryType; monthlyAmount: number }): void {
     const cleanName = input.name.trim();
     if (!cleanName) return;
@@ -997,6 +1038,7 @@ export class LocalDatabase {
         Math.max(0, Number(input.monthlyAmount) || 0),
       ]
     );
+    this.syncBudgetFloorForCategory(input.category);
     this.persist();
   }
 
@@ -1021,6 +1063,7 @@ export class LocalDatabase {
       `UPDATE beta_b_fixed_costs SET name = ?, category = ?, monthly_amount = ? WHERE id = ?`,
       [name, category, monthlyAmount, id]
     );
+    this.syncBudgetFloorForCategory(category);
     this.persist();
   }
 
@@ -1074,29 +1117,35 @@ export class LocalDatabase {
   public rebalanceBudgetsToIncome(totalMonthlyIncome: number): void {
     if (totalMonthlyIncome <= 0) return;
 
-    const fixedRow = this.queryAll<{ total: number }>(
-      `SELECT SUM(monthly_amount) as total FROM beta_b_fixed_costs`
-    )[0];
-    const totalFixed = Math.round(Number(fixedRow?.total ?? 0));
-    const availableForBudgets = Math.max(0, totalMonthlyIncome - totalFixed);
+    const fixedRows = this.queryAll<{ category: string; total: number }>(
+      `SELECT category, SUM(monthly_amount) as total FROM beta_b_fixed_costs GROUP BY category`
+    );
+    const fixedByCat = new Map(fixedRows.map((r) => [r.category, Math.round(Number(r.total))]));
+    const totalFixed = Array.from(fixedByCat.values()).reduce((s, v) => s + v, 0);
+    const availableVariable = Math.max(0, totalMonthlyIncome - totalFixed);
 
-    const budgets = this.queryAll<{ id: string; monthly_limit: number }>(
-      `SELECT id, monthly_limit FROM beta_b_budgets ORDER BY monthly_limit DESC`
+    const budgets = this.queryAll<{ id: string; category: string; monthly_limit: number }>(
+      `SELECT id, category, monthly_limit FROM beta_b_budgets ORDER BY monthly_limit DESC`
     );
     if (budgets.length === 0) return;
 
-    const currentSum = budgets.reduce((s, b) => s + Math.max(1, Number(b.monthly_limit)), 0);
-    let allocated = 0;
+    const currentVarSum = budgets.reduce((s, b) => {
+      const floor = fixedByCat.get(b.category) ?? 0;
+      return s + Math.max(1, Number(b.monthly_limit) - floor);
+    }, 0);
 
+    let allocatedVar = 0;
     budgets.forEach((b, idx) => {
-      let nextLimit: number;
+      const floor = fixedByCat.get(b.category) ?? 0;
+      let varShare: number;
       if (idx === budgets.length - 1) {
-        nextLimit = Math.max(0, availableForBudgets - allocated);
+        varShare = Math.max(0, availableVariable - allocatedVar);
       } else {
-        const share = Math.max(1, Number(b.monthly_limit)) / currentSum;
-        nextLimit = Math.round(availableForBudgets * share);
-        allocated += nextLimit;
+        const weight = Math.max(1, Number(b.monthly_limit) - floor) / currentVarSum;
+        varShare = Math.round(availableVariable * weight);
+        allocatedVar += varShare;
       }
+      const nextLimit = floor + varShare;
       this.requireDb().run(
         `UPDATE beta_b_budgets SET monthly_limit = ?, ai_recommended_limit = ?, is_ai_generated = 1 WHERE id = ?`,
         [nextLimit, nextLimit, b.id]

@@ -1,20 +1,24 @@
 import { ArrowDownLeft, ArrowUpRight, PiggyBank, Target } from 'lucide-react';
 import { formatCAD } from '../../lib/format';
-import type { BudgetItem, Transaction } from '../../types';
+import type { BudgetItem, FixedCost, Transaction } from '../../types';
 
 interface SavingsBucketsProps {
   transactions: Transaction[];
   budgets: BudgetItem[];
+  fixedCosts?: FixedCost[];
 }
 
-export function SavingsBuckets({ transactions, budgets }: SavingsBucketsProps) {
+export function SavingsBuckets({ transactions, budgets, fixedCosts = [] }: SavingsBucketsProps) {
   const totalIncome = transactions
     .filter((t) => t.txType === 'income')
     .reduce((s, t) => s + t.amount, 0);
 
-  const totalExpenses = transactions
+  const txExpenses = transactions
     .filter((t) => t.txType === 'expense')
     .reduce((s, t) => s + t.amount, 0);
+
+  const totalFixedMonthly = fixedCosts.reduce((s, f) => s + f.monthlyAmount, 0);
+  const totalExpenses = txExpenses + totalFixedMonthly;
 
   const totalSavings = transactions
     .filter((t) => t.txType === 'savings_contribution')
@@ -28,7 +32,7 @@ export function SavingsBuckets({ transactions, budgets }: SavingsBucketsProps) {
   const cards = [
     {
       label: 'Income',
-      subtitle: 'Total tracked inflows',
+      subtitle: 'Employer direct deposits',
       amount: totalIncome,
       icon: ArrowDownLeft,
       accent: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
@@ -37,7 +41,10 @@ export function SavingsBuckets({ transactions, budgets }: SavingsBucketsProps) {
     },
     {
       label: 'Expenses',
-      subtitle: 'Total tracked spending',
+      subtitle:
+        totalFixedMonthly > 0
+          ? `Includes ${formatCAD(totalFixedMonthly)}/mo fixed costs`
+          : 'Total tracked spending',
       amount: totalExpenses,
       icon: ArrowUpRight,
       accent: 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300',
@@ -65,13 +72,13 @@ export function SavingsBuckets({ transactions, budgets }: SavingsBucketsProps) {
   ];
 
   return (
-    <section>
-      <div className="mb-3">
+    <section className="space-y-3">
+      <div>
         <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
           Income, Expenses, Savings & Budget
         </h3>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Live summary from your ledger and monthly category budgets
+          Live summary from your ledger, fixed monthly costs, and category budgets
         </p>
       </div>
 
@@ -109,6 +116,23 @@ export function SavingsBuckets({ transactions, budgets }: SavingsBucketsProps) {
           );
         })}
       </div>
+
+      {fixedCosts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-[#111827]">
+          <span className="font-semibold text-slate-600 dark:text-slate-300">
+            Fixed Monthly Expenses:
+          </span>
+          {fixedCosts.map((fc) => (
+            <span
+              key={fc.id}
+              className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-800 dark:bg-rose-500/15 dark:text-rose-300"
+            >
+              <span>{fc.name}</span>
+              <span className="font-mono-num font-bold">-{formatCAD(fc.monthlyAmount)}</span>
+            </span>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
