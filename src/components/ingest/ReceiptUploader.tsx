@@ -135,13 +135,14 @@ export function ReceiptUploader({
     const memberId = activeMemberId === 'all' ? 'mem-alex' : activeMemberId;
 
     if (desktopApi) {
+      const base64Data = arrayBufferToBase64(buf);
       const vaultRes = await desktopApi.saveDocument({
         fileName: file.name,
         docType: file.name.toLowerCase().includes('visa') || file.name.toLowerCase().includes('card')
           ? 'cc_statement'
           : 'bank_statement',
         fileHash: hash,
-        base64Data: arrayBufferToBase64(buf),
+        base64Data,
         uploadedBy: memberId,
       });
 
@@ -153,10 +154,15 @@ export function ReceiptUploader({
       }
 
       if (llmStatus?.mode === 'local' && llmStatus.available) {
-        setStatusMessage(`Parsing "${file.name}" locally with ${llmStatus.model}...`);
+        setStatusMessage(`Extracting & parsing "${file.name}" locally with ${llmStatus.model}...`);
         try {
-          const text = await file.text();
-          const parsed = await desktopApi.parseStatementWithLlm(text, memberId, file.name);
+          const parsed = await desktopApi.parseStatementWithLlm({
+            fileName: file.name,
+            base64Data,
+            mimeType: file.type || 'application/pdf',
+            memberId,
+            accountLabel: file.name,
+          });
           onDesktopStateUpdate?.(parsed.state);
           setStatusMessage(
             `Local LLM (${llmStatus.model}) extracted ${parsed.transactions.length} CAD transactions into encrypted SQLite${

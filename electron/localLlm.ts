@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { extractText } from 'unpdf';
 import type { BudgetItem, CategoryType, Transaction, TxType } from '../src/types';
 
 export type LlmMode = 'local' | 'cloud';
@@ -141,55 +142,100 @@ export class LocalLlmService {
     return JSON.parse(content) as T;
   }
 
+  public async extractTextFromFile(
+    fileName: string,
+    base64Data: string,
+    mimeType?: string
+  ): Promise<string> {
+    const buf = Buffer.from(base64Data, 'base64');
+    const isPdf =
+      fileName.toLowerCase().endsWith('.pdf') || mimeType?.toLowerCase().includes('pdf');
+
+    if (isPdf) {
+      const { text } = await extractText(new Uint8Array(buf));
+      const joined = Array.isArray(text) ? text.join('\n') : String(text ?? '');
+      if (joined.trim().length < 20) {
+        throw new Error(
+          `PDF "${fileName}" appears to be a scanned image with no selectable text. Export a digital PDF or CSV from your bank, or use a vision model.`
+        );
+      }
+      return joined;
+    }
+
+    return buf.toString('utf8');
+  }
+
+  public async parseStatementFile(
+    fileName: string,
+    base64Data: string,
+    mimeType: string,
+    memberId: string,
+    accountLabel?: string
+  ): Promise<Transaction[]> {
+    const fullText = await this.extractTextFromFile(fileName, base64Data, mimeType);
+    return this.parseStatementText(fullText, memberId, accountLabel ?? fileName);
+  }
+
   public async parseStatementText(
     rawText: string,
     memberId: string,
     accountLabel = 'Uploaded Statement'
   ): Promise<Transaction[]> {
-    const snippet = rawText.slice(0, 12000);
-    const prompt = `You are BETA-B's Canadian financial parser. Extract transactions from this bank/credit card statement into JSON.
+    const chunkSize = 10000;
+    const chunks: string[] = [];
+    for (let i = 0; i < rawText.length && chunks.length < 10; i += chunkSize) {
+      chunks.push(rawText.slice(i, i + chunkSize));
+    }
+
+    const allTxs: Transaction[] = [];
+    const today = new Date().toISOString().slice(0, 10);
+
+    for (let c = 0; c < chunks.length; c++) {
+      const prompt = `You are BETA-B's Canadian financial parser. Extract transactions from this bank/credit card statement into JSON.
 Return an object: { "transactions": [ { "tx_date": "YYYY-MM-DD", "merchant_raw": "string", "merchant_clean": "string", "tx_type": "income|expense|transfer|savings_contribution", "category": "Groceries|Kids & School|Utilities|Housing|Dining|Auto & Transit|Healthcare|Shopping & Tech|Income|Internal Transfer|Savings Contribution", "amount": number, "tax_amount": number } ] }.
 Classify credit card bill payments or internal transfers as tx_type="transfer" and category="Internal Transfer". Use positive numbers for amount.
-Statement text:\n${snippet}`;
+Statement text (part ${c + 1}/${chunks.length}):\n${chunks[c]}`;
 
-    const parsed = await this.chatJson<{
-      transactions?: Array<{
-        tx_date?: string;
-        merchant_raw?: string;
-        merchant_clean?: string;
-        tx_type?: TxType;
-        category?: CategoryType;
-        amount?: number;
-        tax_amount?: number;
-      }>;
-    }>(prompt);
+      const parsed = await this.chatJson<{
+        transactions?: Array<{
+          tx_date?: string;
+          merchant_raw?: string;
+          merchant_clean?: string;
+          tx_type?: TxType;
+          category?: CategoryType;
+          amount?: number;
+          tax_amount?: number;
+        }>;
+      }>(prompt);
 
-    const today = new Date().toISOString().slice(0, 10);
-    return (parsed.transactions ?? []).map((t, idx) => {
-      const cat = t.category && VALID_CATEGORIES.has(t.category) ? t.category : 'Shopping & Tech';
-      return {
-        id: `tx-llm-${Date.now()}-${idx}`,
-        householdId: 'hh-local-001',
-        memberId,
-        accountId: 'acc-chk-joint',
-        accountLabel,
-        visibility: 'household',
-        txType: t.tx_type ?? 'expense',
-        merchantRaw: t.merchant_raw ?? t.merchant_clean ?? 'Statement Entry',
-        merchantClean: t.merchant_clean ?? 'Statement Entry',
-        category: cat,
-        savingsBucket: null,
-        amount: Math.abs(Number(t.amount ?? 0)),
-        taxAmount: Math.abs(Number(t.tax_amount ?? 0)),
-        currency: 'CAD',
-        txDate: t.tx_date && /^\d{4}-\d{2}-\d{2}$/.test(t.tx_date) ? t.tx_date : today,
-        hasReceipt: false,
-        hasStatement: true,
-        mergedSourceBadge: `Local LLM (${this.config.model})`,
-        lineItems: [],
-        needsDuplicateReview: false,
-      };
-    });
+      for (const [idx, t] of (parsed.transactions ?? []).entries()) {
+        const cat = t.category && VALID_CATEGORIES.has(t.category) ? t.category : 'Shopping & Tech';
+        allTxs.push({
+          id: `tx-llm-${Date.now()}-${c}-${idx}`,
+          householdId: 'hh-local-001',
+          memberId,
+          accountId: 'acc-chk-joint',
+          accountLabel,
+          visibility: 'household',
+          txType: t.tx_type ?? 'expense',
+          merchantRaw: t.merchant_raw ?? t.merchant_clean ?? 'Statement Entry',
+          merchantClean: t.merchant_clean ?? 'Statement Entry',
+          category: cat,
+          savingsBucket: null,
+          amount: Math.abs(Number(t.amount ?? 0)),
+          taxAmount: Math.abs(Number(t.tax_amount ?? 0)),
+          currency: 'CAD',
+          txDate: t.tx_date && /^\d{4}-\d{2}-\d{2}$/.test(t.tx_date) ? t.tx_date : today,
+          hasReceipt: false,
+          hasStatement: true,
+          mergedSourceBadge: `Local LLM (${this.config.model})`,
+          lineItems: [],
+          needsDuplicateReview: false,
+        });
+      }
+    }
+
+    return allTxs;
   }
 
   public async parseReceiptImage(

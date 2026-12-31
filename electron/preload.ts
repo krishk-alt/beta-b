@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('betaBDesktop', {
   addTransaction: (tx: unknown) => ipcRenderer.invoke('betaB:addTransaction', tx),
   resolveDuplicate: (txId: string, action: 'merge' | 'keep') =>
     ipcRenderer.invoke('betaB:resolveDuplicate', txId, action),
+  updateHouseholdName: (name: string) => ipcRenderer.invoke('betaB:updateHouseholdName', name),
   addMember: (member: unknown) => ipcRenderer.invoke('betaB:addMember', member),
   removeMember: (id: string) => ipcRenderer.invoke('betaB:removeMember', id),
   addAccount: (account: unknown) => ipcRenderer.invoke('betaB:addAccount', account),
@@ -31,8 +32,8 @@ contextBridge.exposeInMainWorld('betaBDesktop', {
   disconnectGoogleDrive: () => ipcRenderer.invoke('betaB:disconnectGoogleDrive'),
   getLlmStatus: () => ipcRenderer.invoke('betaB:getLlmStatus'),
   setLlmConfig: (cfg: unknown) => ipcRenderer.invoke('betaB:setLlmConfig', cfg),
-  parseStatementWithLlm: (rawText: string, memberId: string, accountLabel?: string) =>
-    ipcRenderer.invoke('betaB:parseStatementWithLlm', rawText, memberId, accountLabel),
+  parseStatementWithLlm: (input: unknown) =>
+    ipcRenderer.invoke('betaB:parseStatementWithLlm', input),
   parseReceiptWithLlm: (base64Image: string, memberId: string) =>
     ipcRenderer.invoke('betaB:parseReceiptWithLlm', base64Image, memberId),
   generateBudgetsWithLlm: (currentBudgets: unknown, monthlyIncome: number) =>

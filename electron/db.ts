@@ -434,6 +434,13 @@ export class LocalDatabase {
     this.persist();
   }
 
+  public updateHouseholdName(name: string): void {
+    const clean = name.trim();
+    if (!clean) return;
+    this.requireDb().run(`UPDATE beta_b_households SET name = ? WHERE id = 'hh-local-001'`, [clean]);
+    this.persist();
+  }
+
   public setAdminDisplayName(name: string): void {
     const clean = name.trim() || 'Admin';
     const initials =

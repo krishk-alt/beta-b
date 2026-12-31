@@ -76,6 +76,7 @@ export interface BetaBDesktopApi {
   getState: () => Promise<LocalDbState>;
   addTransaction: (tx: Transaction) => Promise<LocalDbState>;
   resolveDuplicate: (txId: string, action: 'merge' | 'keep') => Promise<LocalDbState>;
+  updateHouseholdName: (name: string) => Promise<LocalDbState>;
   addMember: (member: HouseholdMember) => Promise<LocalDbState>;
   removeMember: (id: string) => Promise<LocalDbState>;
   addAccount: (account: FinancialAccount) => Promise<LocalDbState>;
@@ -91,11 +92,13 @@ export interface BetaBDesktopApi {
   disconnectGoogleDrive: () => Promise<BackupStatus>;
   getLlmStatus: () => Promise<LlmStatus>;
   setLlmConfig: (cfg: { mode?: LlmMode; endpoint?: string; model?: string }) => Promise<LlmStatus>;
-  parseStatementWithLlm: (
-    rawText: string,
-    memberId: string,
-    accountLabel?: string
-  ) => Promise<{ transactions: Transaction[]; state: LocalDbState }>;
+  parseStatementWithLlm: (input: {
+    fileName: string;
+    base64Data: string;
+    mimeType: string;
+    memberId: string;
+    accountLabel?: string;
+  }) => Promise<{ transactions: Transaction[]; state: LocalDbState }>;
   parseReceiptWithLlm: (
     base64Image: string,
     memberId: string

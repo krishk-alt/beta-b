@@ -10,6 +10,7 @@ import { HeaderScopeBar } from './components/layout/HeaderScopeBar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ReceiptModal } from './components/ledger/ReceiptModal';
 import { SmartLedger } from './components/ledger/SmartLedger';
+import { SetupWizard } from './components/onboarding/SetupWizard';
 import {
   DEMO_ACCOUNTS,
   DEMO_BUDGETS,
@@ -78,6 +79,7 @@ export function App() {
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
   const [inboxNotice, setInboxNotice] = useState<string | null>(null);
+  const [showWizard, setShowWizard] = useState<boolean>(false);
 
   const [authReady, setAuthReady] = useState<boolean>(!desktopApi);
   const [isConfigured, setIsConfigured] = useState<boolean>(() =>
@@ -113,7 +115,12 @@ export function App() {
       setAdminUsername(status.adminUsername);
       setAuthReady(true);
       if (status.isUnlocked) {
-        void desktopApi?.getState().then(applyDesktopState);
+        void desktopApi?.getState().then((s) => {
+          applyDesktopState(s);
+          if (s.accounts.length === 0 && s.transactions.length === 0) {
+            setShowWizard(true);
+          }
+        });
         void desktopApi?.getBackupStatus().then(setBackupStatus);
         void desktopApi?.getLlmStatus().then(setLlmStatus);
       }
@@ -316,7 +323,7 @@ export function App() {
     setSelectedTx(null);
   }
 
-  async function handleAddMember(name: string, role: MemberRole) {
+  async function handleAddMember(name: string, role: MemberRole, monthlyIncome = 0) {
     if (members.length >= 10) return;
     const initials = name
       .split(/\s+/)
@@ -331,7 +338,7 @@ export function App() {
       role,
       avatarColor: palette[members.length % palette.length],
       initials: initials || 'MB',
-      monthlyIncome: role === 'dependent' ? 0 : 4200,
+      monthlyIncome,
     };
 
     if (desktopApi) {
@@ -388,6 +395,9 @@ export function App() {
       applyDesktopState(res.state);
       setBackupStatus(await desktopApi.getBackupStatus());
       setLlmStatus(await desktopApi.getLlmStatus());
+      if (res.state.accounts.length === 0 && res.state.transactions.length === 0) {
+        setShowWizard(true);
+      }
     } else {
       const meta = await setupWebAdmin(username, password);
       setIsConfigured(true);
@@ -405,6 +415,9 @@ export function App() {
       applyDesktopState(res.state);
       setBackupStatus(await desktopApi.getBackupStatus());
       setLlmStatus(await desktopApi.getLlmStatus());
+      if (res.state.accounts.length === 0 && res.state.transactions.length === 0) {
+        setShowWizard(true);
+      }
     } else {
       await verifyWebAdmin(username, password);
       setIsUnlocked(true);
@@ -480,6 +493,25 @@ export function App() {
         )}
         {activeTab === 'overview' && (
           <>
+            {accounts.length === 0 && transactions.length === 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                <div>
+                  <p className="font-display text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                    Welcome to BETA-B — Complete your household setup
+                  </p>
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                    Add your Canadian accounts, family members, and 12 months of PDF/CSV statements.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowWizard(true)}
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white dark:bg-emerald-400 dark:text-slate-950"
+                >
+                  Launch Setup Wizard
+                </button>
+              </div>
+            )}
             <CashFlowChart
               data={liveCashFlow12M}
               scopeLabel={scopeLabel}
@@ -633,6 +665,55 @@ export function App() {
         onClose={() => setSelectedTx(null)}
         onResolveDuplicate={(id, action) => void handleResolveDuplicate(id, action)}
       />
+
+      {showWizard && (
+        <SetupWizard
+          household={household}
+          members={members}
+          accounts={accounts}
+          budgets={budgets}
+          transactionCount={transactions.length}
+          llmStatus={llmStatus}
+          backupStatus={backupStatus}
+          onUpdateHouseholdName={async (name) => {
+            if (desktopApi) {
+              applyDesktopState(await desktopApi.updateHouseholdName(name));
+            } else {
+              setHousehold((prev) => ({ ...prev, name }));
+            }
+          }}
+          onAddMember={handleAddMember}
+          onRemoveMember={handleRemoveMember}
+          onAddAccount={handleAddAccount}
+          onRemoveAccount={handleRemoveAccount}
+          onUpdateBudgetLimit={(id, newLimit) => {
+            if (desktopApi) {
+              void desktopApi.updateBudgetLimit(id, newLimit).then(applyDesktopState);
+            } else {
+              setBudgets((prev) =>
+                prev.map((b) => (b.id === id ? { ...b, monthlyLimit: newLimit } : b))
+              );
+            }
+          }}
+          onAutoGenerateBudgets={async () => {
+            if (desktopApi && llmStatus?.mode === 'local' && llmStatus.available) {
+              const res = await desktopApi.generateBudgetsWithLlm(budgets, totalHouseholdIncome);
+              applyDesktopState(res.state);
+              return res.summary;
+            }
+          }}
+          onDesktopStateUpdate={(next) => {
+            applyDesktopState(next);
+            void refreshBackupStatus();
+          }}
+          onBackupNow={
+            desktopApi
+              ? () => void desktopApi?.backupNow(false).then(setBackupStatus)
+              : undefined
+          }
+          onClose={() => setShowWizard(false)}
+        />
+      )}
     </div>
   );
 }

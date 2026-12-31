@@ -103,6 +103,10 @@ app.whenReady().then(() => {
     db.resolveDuplicate(txId, action);
     return db.getFullState();
   });
+  ipcMain.handle('betaB:updateHouseholdName', (_e, name: string) => {
+    db.updateHouseholdName(name);
+    return db.getFullState();
+  });
   ipcMain.handle('betaB:addMember', (_e, member: HouseholdMember) => {
     db.addMember(member);
     return db.getFullState();
@@ -157,8 +161,23 @@ app.whenReady().then(() => {
   });
   ipcMain.handle(
     'betaB:parseStatementWithLlm',
-    async (_e, rawText: string, memberId: string, accountLabel?: string) => {
-      const txs = await localLlm.parseStatementText(rawText, memberId, accountLabel);
+    async (
+      _e,
+      input: {
+        fileName: string;
+        base64Data: string;
+        mimeType: string;
+        memberId: string;
+        accountLabel?: string;
+      }
+    ) => {
+      const txs = await localLlm.parseStatementFile(
+        input.fileName,
+        input.base64Data,
+        input.mimeType,
+        input.memberId,
+        input.accountLabel
+      );
       for (const tx of txs) {
         db.addTransaction(tx);
       }
