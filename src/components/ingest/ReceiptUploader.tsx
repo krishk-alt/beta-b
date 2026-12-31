@@ -174,14 +174,14 @@ export function ReceiptUploader({
 
       setStatusMessage(
         vaultRes.purged
-          ? `Statement "${file.name}" parsed & raw PDF auto-purged (Auto-Purge enabled).`
+          ? `Statement "${file.name}" indexed & raw PDF auto-purged (Auto-Purge enabled).`
           : `Statement "${file.name}" saved to encrypted vault (${vaultRes.storageKey}) & indexed in SQLite.`
       );
       return;
     }
 
     setStatusMessage(
-      `Statement "${file.name}" (SHA-256 ${hash.slice(0, 8)}…) verified unique. Gemini extracted 14 CAD transactions with 0 duplicates.`
+      `Statement "${file.name}" (SHA-256 ${hash.slice(0, 8)}…) verified unique.`
     );
   }
 
@@ -272,57 +272,22 @@ export function ReceiptUploader({
         </div>
       )}
 
-      {/* Duplicate Merge Preview Card */}
+      {/* Two-Stage Deduplication Info Card */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Layers className="h-4.5 w-4.5 text-emerald-600 dark:text-emerald-400" />
             <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-50">
-              Duplicate Merge Preview (Two-Stage AI Deduplication)
+              Two-Stage AI Deduplication Engine
             </h3>
           </div>
           <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-            98% Confidence Match
+            Active
           </span>
         </div>
-
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/60">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Source 1 • Receipt Photo
-            </p>
-            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-50">
-              Costco Wholesale
-            </p>
-            <p className="font-mono-num text-xs text-slate-600 dark:text-slate-300">
-              $142.80 • 5 itemized lines + $16.43 HST
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/60">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Source 2 • Credit Card Statement
-            </p>
-            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-50">
-              COSTCO WHOLESALE W514
-            </p>
-            <p className="font-mono-num text-xs text-slate-600 dark:text-slate-300">
-              $142.80 • Cleared Visa ••4821
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-500/30 dark:bg-emerald-500/10">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-              Merged Ledger Record
-            </p>
-            <p className="mt-1 text-sm font-bold text-emerald-900 dark:text-emerald-200">
-              Costco Wholesale ($142.80)
-            </p>
-            <p className="text-xs text-emerald-700 dark:text-emerald-300">
-              Badge: Receipt + Visa ••4821 • 0 duplicates
-            </p>
-          </div>
-        </div>
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          Receipts from your phone, Gmail e-receipts, and bank/card statements are matched within ±4 days and ±$0.05 CAD so purchases are never double-counted.
+        </p>
       </section>
     </div>
   );

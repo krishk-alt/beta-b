@@ -266,126 +266,27 @@ export class LocalDatabase {
     this.requireDb().run(
       `INSERT INTO beta_b_households (id, name, base_currency, last_gmail_sync_at, auto_purge_raw_statements)
        VALUES (?, ?, 'CAD', NULL, 0)`,
-      ['hh-local-001', 'Maple Ridge Family']
+      ['hh-local-001', 'My Household']
     );
 
-    const members: Array<[string, string, string, MemberRole, string, string, number]> = [
-      ['mem-alex', 'hh-local-001', 'Alex', 'admin', '#059669', 'AL', 6850],
-      ['mem-maya', 'hh-local-001', 'Maya', 'adult', '#4F46E5', 'MY', 5900],
-      ['mem-jiya', 'hh-local-001', 'Jiya', 'dependent', '#0EA5E9', 'JY', 240],
-      ['mem-leo', 'hh-local-001', 'Leo', 'dependent', '#F59E0B', 'LE', 0],
-    ];
-    for (const m of members) {
-      this.requireDb().run(
-        `INSERT INTO beta_b_members (id, household_id, display_name, role, avatar_color, initials, monthly_income)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        m
-      );
-    }
+    this.requireDb().run(
+      `INSERT INTO beta_b_members (id, household_id, display_name, role, avatar_color, initials, monthly_income)
+       VALUES ('mem-admin', 'hh-local-001', 'Admin', 'admin', '#059669', 'AD', 0)`
+    );
 
-    const accounts: Array<[string, string, string | null, number, string, string, string, string, number, number | null, number | null]> = [
-      ['acc-tfsa-alex', 'hh-local-001', 'mem-alex', 0, 'Questrade TFSA', 'Questrade', '9012', 'TFSA', 42800, 7000, 5400],
-      ['acc-tfsa-maya', 'hh-local-001', 'mem-maya', 0, 'Wealthsimple TFSA', 'Wealthsimple', '3310', 'TFSA', 38450, 7000, 4800],
-      ['acc-rrsp-joint', 'hh-local-001', 'mem-alex', 1, 'RBC Direct RRSP', 'RBC', '7741', 'RRSP', 94200, 24500, 14400],
-      ['acc-resp-kids', 'hh-local-001', 'mem-jiya', 1, 'Family RESP (Jiya & Leo)', 'TD Waterhouse', '5519', 'RESP', 28600, 5000, 4200],
-      ['acc-inv-maya', 'hh-local-001', 'mem-maya', 1, 'Non-Reg ETF Portfolio', 'Wealthsimple', '1104', 'Investments', 31900, null, null],
-      ['acc-chk-joint', 'hh-local-001', null, 1, 'EQ Joint Checking', 'EQ Bank', '2290', 'Checking', 11420, null, null],
-      ['acc-sav-hisa', 'hh-local-001', null, 1, 'High-Interest Emergency Fund', 'EQ Bank', '8834', 'Savings', 24500, null, null],
+    const starterBudgets: Array<[string, string, string, number, number, number]> = [
+      ['bdg-groceries', 'hh-local-001', 'Groceries', 800, 800, 0],
+      ['bdg-housing', 'hh-local-001', 'Housing', 2000, 2000, 0],
+      ['bdg-utilities', 'hh-local-001', 'Utilities', 300, 300, 0],
+      ['bdg-kids', 'hh-local-001', 'Kids & School', 300, 300, 0],
+      ['bdg-dining', 'hh-local-001', 'Dining', 300, 300, 0],
+      ['bdg-auto', 'hh-local-001', 'Auto & Transit', 400, 400, 0],
     ];
-    for (const a of accounts) {
-      this.requireDb().run(
-        `INSERT INTO beta_b_accounts (id, household_id, member_id, is_shared, account_name, institution, last4, bucket_type, current_balance, annual_limit, ytd_contribution)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        a
-      );
-    }
-
-    const budgets: Array<[string, string, string, number, number, number]> = [
-      ['bdg-groceries', 'hh-local-001', 'Groceries', 1350, 1320, 1128.45],
-      ['bdg-housing', 'hh-local-001', 'Housing', 2850, 2850, 2850.0],
-      ['bdg-utilities', 'hh-local-001', 'Utilities', 420, 410, 364.8],
-      ['bdg-kids', 'hh-local-001', 'Kids & School', 680, 650, 542.0],
-      ['bdg-dining', 'hh-local-001', 'Dining', 520, 480, 468.9],
-      ['bdg-auto', 'hh-local-001', 'Auto & Transit', 640, 620, 519.35],
-    ];
-    for (const b of budgets) {
+    for (const b of starterBudgets) {
       this.requireDb().run(
         `INSERT INTO beta_b_budgets (id, household_id, category, monthly_limit, ai_recommended_limit, current_spend, is_ai_generated)
-         VALUES (?, ?, ?, ?, ?, ?, 1)`,
+         VALUES (?, ?, ?, ?, ?, ?, 0)`,
         b
-      );
-    }
-
-    const txs: Array<SqlValue[]> = [
-      [
-        'tx-101', 'hh-local-001', 'mem-alex', 'acc-chk-joint', 'Visa ••4821', 'household', 'expense',
-        'COSTCO WHOLESALE W514', 'Costco Wholesale', 'Groceries', null, 142.8, 16.43, '2026-12-13',
-        1, 1, 'Receipt + Visa ••4821',
-        JSON.stringify([
-          { name: 'Kirkland Organic Milk 4L (x2)', price: 21.98 },
-          { name: 'Atlantic Salmon Fillets', price: 34.5 },
-          { name: 'Honeycrisp Apples 3kg', price: 14.99 },
-          { name: 'Paper Towels 12-Pack', price: 24.99 },
-          { name: 'Olive Oil & Pantry Staples', price: 29.91 },
-        ]),
-        0, 0.98, 'Matched cleared Visa ••4821 charge ($142.80) with uploaded Costco receipt.',
-      ],
-      [
-        'tx-102', 'hh-local-001', 'mem-maya', 'acc-chk-joint', 'Mastercard ••1904', 'household', 'expense',
-        'HYDRO ONE NETWORKS', 'Hydro One', 'Utilities', null, 184.5, 21.23, '2026-12-12',
-        1, 1, 'Gmail + Statement',
-        JSON.stringify([
-          { name: 'Electricity Delivery & Usage (Nov–Dec)', price: 163.27 },
-          { name: 'Ontario HST (13%)', price: 21.23 },
-        ]),
-        0, 0.95, 'E-bill from Hydro One matched bank debit on 2026-12-12.',
-      ],
-      [
-        'tx-103', 'hh-local-001', 'mem-jiya', 'acc-chk-joint', 'Visa ••4821', 'household', 'expense',
-        'TORONTO DISTRICT SCH BRD', 'School Robotics & Field Trip', 'Kids & School', null, 95.0, 0, '2026-12-11',
-        1, 1, 'Receipt + Visa ••4821',
-        JSON.stringify([
-          { name: 'STEM Robotics Club Registration', price: 65.0 },
-          { name: 'Science Centre Field Trip', price: 30.0 },
-        ]),
-        0, 0.94, 'School Cash Online email receipt merged with Visa ••4821.',
-      ],
-      [
-        'tx-104', 'hh-local-001', 'mem-alex', 'acc-tfsa-alex', 'EQ Checking ••2290', 'household', 'savings_contribution',
-        'QUESTRADE TFSA CONTRIB', 'Questrade TFSA Auto-Deposit', 'Savings Contribution', 'TFSA', 600.0, 0, '2026-12-10',
-        0, 1, null, '[]', 0, null, null,
-      ],
-      [
-        'tx-105', 'hh-local-001', 'mem-maya', 'acc-chk-joint', 'Visa ••4821', 'household', 'expense',
-        'FARM BOY #042', 'Farm Boy Fresh Market', 'Groceries', null, 78.4, 4.12, '2026-12-09',
-        1, 0, null,
-        JSON.stringify([
-          { name: 'Fresh Produce & Bakery', price: 48.28 },
-          { name: 'Prepared Dinner Items', price: 26.0 },
-        ]),
-        1, 0.72, 'Possible match with pending Farm Boy debit ($78.40) from Dec 10.',
-      ],
-      [
-        'tx-106', 'hh-local-001', 'mem-leo', 'acc-resp-kids', 'EQ Checking ••2290', 'household', 'savings_contribution',
-        'TD RESP CONTRIBUTION', 'Family RESP Contribution', 'Savings Contribution', 'RESP', 350.0, 0, '2026-12-08',
-        0, 1, null, '[]', 0, null, null,
-      ],
-      [
-        'tx-107', 'hh-local-001', 'mem-alex', 'acc-chk-joint', 'EQ Checking ••2290', 'household', 'income',
-        'NORTHERN TECH PAYROLL', 'Bi-Weekly Payroll Deposit', 'Income', 'Checking', 3425.0, 0, '2026-12-06',
-        0, 1, null, '[]', 0, null, null,
-      ],
-    ];
-
-    for (const t of txs) {
-      this.requireDb().run(
-        `INSERT INTO beta_b_transactions (
-          id, household_id, member_id, account_id, account_label, visibility, tx_type,
-          merchant_raw, merchant_clean, category, savings_bucket, amount, tax_amount, tx_date,
-          has_receipt, has_statement, merged_source_badge, line_items, needs_duplicate_review,
-          dedupe_confidence, dedupe_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        t
       );
     }
   }
@@ -533,8 +434,48 @@ export class LocalDatabase {
     this.persist();
   }
 
+  public setAdminDisplayName(name: string): void {
+    const clean = name.trim() || 'Admin';
+    const initials =
+      clean
+        .split(/\s+/)
+        .map((w) => w[0]?.toUpperCase() ?? '')
+        .join('')
+        .slice(0, 2) || 'AD';
+    this.requireDb().run(
+      `UPDATE beta_b_members SET display_name = ?, initials = ? WHERE id = 'mem-admin'`,
+      [clean, initials]
+    );
+    this.persist();
+  }
+
   public removeMember(id: string): void {
     this.requireDb().run(`DELETE FROM beta_b_members WHERE id = ? AND role != 'admin'`, [id]);
+    this.persist();
+  }
+
+  public addAccount(account: FinancialAccount): void {
+    this.requireDb().run(
+      `INSERT INTO beta_b_accounts (id, household_id, member_id, is_shared, account_name, institution, last4, bucket_type, current_balance, annual_limit, ytd_contribution)
+       VALUES (?, 'hh-local-001', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        account.id,
+        account.memberId,
+        account.isShared ? 1 : 0,
+        account.accountName,
+        account.institution,
+        account.last4,
+        account.bucketType,
+        account.currentBalance,
+        account.annualLimit ?? null,
+        account.ytdContribution ?? null,
+      ]
+    );
+    this.persist();
+  }
+
+  public removeAccount(id: string): void {
+    this.requireDb().run(`DELETE FROM beta_b_accounts WHERE id = ?`, [id]);
     this.persist();
   }
 

@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('betaBDesktop', {
     ipcRenderer.invoke('betaB:resolveDuplicate', txId, action),
   addMember: (member: unknown) => ipcRenderer.invoke('betaB:addMember', member),
   removeMember: (id: string) => ipcRenderer.invoke('betaB:removeMember', id),
+  addAccount: (account: unknown) => ipcRenderer.invoke('betaB:addAccount', account),
+  removeAccount: (id: string) => ipcRenderer.invoke('betaB:removeAccount', id),
   updateBudgetLimit: (id: string, newLimit: number) =>
     ipcRenderer.invoke('betaB:updateBudgetLimit', id, newLimit),
   resetAiBudgets: () => ipcRenderer.invoke('betaB:resetAiBudgets'),

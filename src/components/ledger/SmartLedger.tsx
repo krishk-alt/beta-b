@@ -128,7 +128,9 @@ export function SmartLedger({ transactions, members, onSelectTransaction }: Smar
 
         {filtered.length === 0 && (
           <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-            No transactions match "{query}".
+            {query.trim()
+              ? `No transactions match "${query}".`
+              : 'No transactions yet. Open Scan & Sync to upload a bank statement or snap a receipt.'}
           </p>
         )}
       </div>

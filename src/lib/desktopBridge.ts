@@ -78,6 +78,8 @@ export interface BetaBDesktopApi {
   resolveDuplicate: (txId: string, action: 'merge' | 'keep') => Promise<LocalDbState>;
   addMember: (member: HouseholdMember) => Promise<LocalDbState>;
   removeMember: (id: string) => Promise<LocalDbState>;
+  addAccount: (account: FinancialAccount) => Promise<LocalDbState>;
+  removeAccount: (id: string) => Promise<LocalDbState>;
   updateBudgetLimit: (id: string, newLimit: number) => Promise<LocalDbState>;
   resetAiBudgets: () => Promise<LocalDbState>;
   toggleAutoPurge: () => Promise<LocalDbState>;

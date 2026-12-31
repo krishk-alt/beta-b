@@ -1,8 +1,8 @@
-import { Cloud, CloudOff, Cpu, Database, HardDrive, Lock, RefreshCw, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import { Cloud, CloudOff, Cpu, Database, HardDrive, Landmark, Lock, Plus, RefreshCw, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
 import { useState } from 'react';
 import type { BackupStatus, LlmMode, LlmStatus } from '../../lib/desktopBridge';
 import { formatCAD } from '../../lib/format';
-import type { HouseholdMember, HouseholdSettings, MemberRole } from '../../types';
+import type { BucketType, FinancialAccount, HouseholdMember, HouseholdSettings, MemberRole } from '../../types';
 
 interface HouseholdRosterProps {
   household: HouseholdSettings;
@@ -19,6 +19,9 @@ interface HouseholdRosterProps {
   llmStatus?: LlmStatus | null;
   onRefreshLlm?: () => void;
   onUpdateLlmConfig?: (cfg: { mode?: LlmMode; model?: string }) => void;
+  accounts?: FinancialAccount[];
+  onAddAccount?: (account: Omit<FinancialAccount, 'id' | 'householdId'>) => void;
+  onRemoveAccount?: (id: string) => void;
 }
 
 const AVATAR_PALETTE = ['#059669', '#4F46E5', '#0EA5E9', '#F59E0B', '#EC4899', '#8B5CF6'];
@@ -38,9 +41,17 @@ export function HouseholdRoster({
   llmStatus,
   onRefreshLlm,
   onUpdateLlmConfig,
+  accounts = [],
+  onAddAccount,
+  onRemoveAccount,
 }: HouseholdRosterProps) {
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<MemberRole>('adult');
+  const [accName, setAccName] = useState('');
+  const [accInst, setAccInst] = useState('');
+  const [accLast4, setAccLast4] = useState('');
+  const [accBucket, setAccBucket] = useState<BucketType>('Checking');
+  const [accBalance, setAccBalance] = useState('');
   const [driveClientId, setDriveClientId] = useState('');
   const [driveClientSecret, setDriveClientSecret] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
@@ -164,6 +175,126 @@ export function HouseholdRoster({
           </button>
         </form>
       </section>
+
+      {/* Canadian Financial Accounts Manager */}
+      {onAddAccount && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
+          <div className="flex items-center gap-2.5">
+            <Landmark className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                Canadian Accounts & Wealth Buckets ({accounts.length})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Add your TFSA, RRSP, RESP, Investments, Checking, Savings, or Credit Card accounts.
+              </p>
+            </div>
+          </div>
+
+          {accounts.length > 0 && (
+            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {accounts.map((a) => (
+                <div
+                  key={a.id}
+                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                      {a.accountName} <span className="text-xs text-slate-500">({a.bucketType})</span>
+                    </p>
+                    <p className="font-mono-num text-xs text-slate-500 dark:text-slate-400">
+                      {a.institution} {a.last4 ? `••${a.last4}` : ''} • {formatCAD(a.currentBalance)}
+                    </p>
+                  </div>
+                  {onRemoveAccount && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveAccount(a.id)}
+                      aria-label={`Remove ${a.accountName}`}
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!accName.trim()) return;
+              onAddAccount({
+                memberId: null,
+                isShared: true,
+                accountName: accName.trim(),
+                institution: accInst.trim() || 'Bank',
+                last4: accLast4.trim().slice(0, 4),
+                bucketType: accBucket,
+                currentBalance: Number(accBalance) || 0,
+              });
+              setAccName('');
+              setAccInst('');
+              setAccLast4('');
+              setAccBalance('');
+            }}
+            className="mt-4 flex flex-wrap gap-2"
+          >
+            <input
+              type="text"
+              required
+              value={accName}
+              onChange={(e) => setAccName(e.target.value)}
+              placeholder="Account name (e.g. Wealthsimple TFSA)"
+              className="min-w-44 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <input
+              type="text"
+              value={accInst}
+              onChange={(e) => setAccInst(e.target.value)}
+              placeholder="Institution"
+              className="w-32 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <input
+              type="text"
+              maxLength={4}
+              value={accLast4}
+              onChange={(e) => setAccLast4(e.target.value)}
+              placeholder="Last 4"
+              className="w-20 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <select
+              value={accBucket}
+              onChange={(e) => setAccBucket(e.target.value as BucketType)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="TFSA">TFSA</option>
+              <option value="RRSP">RRSP</option>
+              <option value="RESP">RESP</option>
+              <option value="Investments">Investments</option>
+              <option value="Checking">Checking</option>
+              <option value="Savings">Savings</option>
+              <option value="Credit Card">Credit Card</option>
+            </select>
+            <input
+              type="number"
+              step="0.01"
+              value={accBalance}
+              onChange={(e) => setAccBalance(e.target.value)}
+              placeholder="Balance (CAD)"
+              className="w-32 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 dark:bg-emerald-400 dark:text-slate-950"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Account
+            </button>
+          </form>
+        </section>
+      )}
 
       {/* Local SQLite & 24-Hour Google Drive Auto-Backup (Desktop App) */}
       {backupStatus && (

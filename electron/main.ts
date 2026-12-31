@@ -4,7 +4,7 @@ import { AuthStore } from './cryptoVault';
 import { LocalDatabase, type VaultSaveInput } from './db';
 import { GoogleDriveBackupManager } from './gdriveBackup';
 import { LocalLlmService, type LlmConfig } from './localLlm';
-import type { BudgetItem, HouseholdMember, Transaction } from '../src/types';
+import type { BudgetItem, FinancialAccount, HouseholdMember, Transaction } from '../src/types';
 
 let mainWindow: BrowserWindow | null = null;
 let db: LocalDatabase;
@@ -53,6 +53,7 @@ app.whenReady().then(() => {
   ipcMain.handle('betaB:setupAdmin', async (_e, username: string, password: string) => {
     const key = authStore.setupAdmin(username, password);
     await db.unlockWithKey(key);
+    db.setAdminDisplayName(username);
     return {
       auth: {
         isConfigured: true,
@@ -108,6 +109,14 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('betaB:removeMember', (_e, id: string) => {
     db.removeMember(id);
+    return db.getFullState();
+  });
+  ipcMain.handle('betaB:addAccount', (_e, account: FinancialAccount) => {
+    db.addAccount(account);
+    return db.getFullState();
+  });
+  ipcMain.handle('betaB:removeAccount', (_e, id: string) => {
+    db.removeAccount(id);
     return db.getFullState();
   });
   ipcMain.handle('betaB:updateBudgetLimit', (_e, id: string, newLimit: number) => {

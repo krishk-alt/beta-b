@@ -34,16 +34,46 @@ import type {
   Transaction,
 } from './types';
 
+const STARTER_HOUSEHOLD: HouseholdSettings = {
+  id: 'hh-local-001',
+  name: 'My Household',
+  baseCurrency: 'CAD',
+  lastGmailSyncAt: null,
+  autoPurgeRawStatements: false,
+};
+
+const STARTER_BUDGETS: BudgetItem[] = [
+  { id: 'bdg-groceries', category: 'Groceries', monthlyLimit: 800, aiRecommendedLimit: 800, currentSpend: 0, isAiGenerated: false },
+  { id: 'bdg-housing', category: 'Housing', monthlyLimit: 2000, aiRecommendedLimit: 2000, currentSpend: 0, isAiGenerated: false },
+  { id: 'bdg-utilities', category: 'Utilities', monthlyLimit: 300, aiRecommendedLimit: 300, currentSpend: 0, isAiGenerated: false },
+  { id: 'bdg-kids', category: 'Kids & School', monthlyLimit: 300, aiRecommendedLimit: 300, currentSpend: 0, isAiGenerated: false },
+  { id: 'bdg-dining', category: 'Dining', monthlyLimit: 300, aiRecommendedLimit: 300, currentSpend: 0, isAiGenerated: false },
+  { id: 'bdg-auto', category: 'Auto & Transit', monthlyLimit: 400, aiRecommendedLimit: 400, currentSpend: 0, isAiGenerated: false },
+];
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('overview');
   const [isDark, setIsDark] = useState<boolean>(false);
   const [selectedMemberId, setSelectedMemberId] = useState<string | 'all'>('all');
 
-  const [household, setHousehold] = useState<HouseholdSettings>(DEMO_HOUSEHOLD);
-  const [members, setMembers] = useState<HouseholdMember[]>(DEMO_MEMBERS);
-  const [accounts, setAccounts] = useState<FinancialAccount[]>(DEMO_ACCOUNTS);
-  const [transactions, setTransactions] = useState<Transaction[]>(DEMO_TRANSACTIONS);
-  const [budgets, setBudgets] = useState<BudgetItem[]>(DEMO_BUDGETS);
+  const isLocalOrConfigured = Boolean(desktopApi) || isSupabaseConfigured;
+  const [household, setHousehold] = useState<HouseholdSettings>(
+    isLocalOrConfigured ? STARTER_HOUSEHOLD : DEMO_HOUSEHOLD
+  );
+  const [members, setMembers] = useState<HouseholdMember[]>(
+    isLocalOrConfigured ? [] : DEMO_MEMBERS
+  );
+  const [accounts, setAccounts] = useState<FinancialAccount[]>(
+    isLocalOrConfigured ? [] : DEMO_ACCOUNTS
+  );
+  const [transactions, setTransactions] = useState<Transaction[]>(
+    isLocalOrConfigured ? [] : DEMO_TRANSACTIONS
+  );
+  const [budgets, setBudgets] = useState<BudgetItem[]>(
+    isLocalOrConfigured ? STARTER_BUDGETS : DEMO_BUDGETS
+  );
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
@@ -171,6 +201,29 @@ export function App() {
     if (selectedMemberId === 'all') return transactions;
     return transactions.filter((t) => t.memberId === selectedMemberId);
   }, [transactions, selectedMemberId]);
+
+  const liveCashFlow12M = useMemo(() => {
+    if (!isLocalOrConfigured) return DEMO_CASHFLOW_12M;
+    const now = new Date();
+    const buckets: Array<{ key: string; month: string; income: number; expenses: number; savings: number }> = [];
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      buckets.push({ key, month: MONTH_NAMES[d.getMonth()], income: 0, expenses: 0, savings: 0 });
+    }
+    const map = new Map(buckets.map((b) => [b.key, b]));
+    for (const tx of scopedTransactions) {
+      const ym = tx.txDate.slice(0, 7);
+      const b = map.get(ym);
+      if (!b) continue;
+      if (tx.txType === 'income') b.income += tx.amount;
+      else if (tx.txType === 'expense') b.expenses += tx.amount;
+    }
+    for (const b of buckets) {
+      b.savings = Math.max(0, Math.round(b.income - b.expenses));
+    }
+    return buckets.map(({ month, income, expenses, savings }) => ({ month, income, expenses, savings }));
+  }, [isLocalOrConfigured, scopedTransactions]);
 
   const reviewCount = useMemo(
     () => transactions.filter((t) => t.needsDuplicateReview).length,
@@ -301,6 +354,31 @@ export function App() {
     if (selectedMemberId === id) setSelectedMemberId('all');
   }
 
+  async function handleAddAccount(account: Omit<FinancialAccount, 'id' | 'householdId'>) {
+    const newAccount: FinancialAccount = {
+      ...account,
+      id: `acc-${Date.now()}`,
+      householdId: household.id,
+    };
+    if (desktopApi) {
+      const next = await desktopApi.addAccount(newAccount);
+      applyDesktopState(next);
+      await refreshBackupStatus();
+    } else {
+      setAccounts((prev) => [...prev, newAccount]);
+    }
+  }
+
+  async function handleRemoveAccount(id: string) {
+    if (desktopApi) {
+      const next = await desktopApi.removeAccount(id);
+      applyDesktopState(next);
+      await refreshBackupStatus();
+    } else {
+      setAccounts((prev) => prev.filter((a) => a.id !== id));
+    }
+  }
+
   async function handleSetupAdmin(username: string, password: string) {
     if (desktopApi) {
       const res = await desktopApi.setupAdmin(username, password);
@@ -403,9 +481,9 @@ export function App() {
         {activeTab === 'overview' && (
           <>
             <CashFlowChart
-              data={DEMO_CASHFLOW_12M}
+              data={liveCashFlow12M}
               scopeLabel={scopeLabel}
-              scopeScale={scopeScale}
+              scopeScale={isLocalOrConfigured ? 1 : scopeScale}
               isDark={isDark}
             />
             <SavingsBuckets accounts={scopedAccounts} />
@@ -536,6 +614,9 @@ export function App() {
                 ? (cfg) => void desktopApi?.setLlmConfig(cfg).then(setLlmStatus)
                 : undefined
             }
+            accounts={accounts}
+            onAddAccount={(acc) => void handleAddAccount(acc)}
+            onRemoveAccount={(id) => void handleRemoveAccount(id)}
           />
         )}
       </main>
