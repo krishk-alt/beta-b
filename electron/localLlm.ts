@@ -127,9 +127,10 @@ export class LocalLlmService {
         messages: [message],
         format: 'json',
         stream: false,
-        options: { temperature: 0.1 },
+        keep_alive: '15m',
+        options: { temperature: 0.1, num_ctx: 8192 },
       }),
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(300_000), // 5 minutes per chunk for local 14B inference
     });
 
     if (!res.ok) {
@@ -181,10 +182,22 @@ export class LocalLlmService {
     memberId: string,
     accountLabel = 'Uploaded Statement'
   ): Promise<Transaction[]> {
-    const chunkSize = 10000;
+    // Split on line boundaries (~3,500 chars/chunk) so transactions aren't cut mid-line
+    // and each 14B inference completes well within timeout.
+    const chunkSize = 3500;
     const chunks: string[] = [];
-    for (let i = 0; i < rawText.length && chunks.length < 10; i += chunkSize) {
-      chunks.push(rawText.slice(i, i + chunkSize));
+    const lines = rawText.split(/\r?\n/);
+    let current = '';
+    for (const line of lines) {
+      if (current.length + line.length + 1 > chunkSize && current.length > 0) {
+        chunks.push(current);
+        current = '';
+        if (chunks.length >= 20) break;
+      }
+      current += (current ? '\n' : '') + line;
+    }
+    if (current && chunks.length < 20) {
+      chunks.push(current);
     }
 
     const allTxs: Transaction[] = [];
