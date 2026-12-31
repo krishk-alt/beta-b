@@ -18,7 +18,7 @@ import {
   DEMO_MEMBERS,
   DEMO_TRANSACTIONS,
 } from './lib/demoData';
-import { desktopApi, type BackupStatus, type LocalDbState } from './lib/desktopBridge';
+import { desktopApi, type BackupStatus, type LlmStatus, type LocalDbState } from './lib/desktopBridge';
 import { runEphemeralGmailScan, type GmailScanProgress } from './lib/gmailEphemeral';
 import { startReceiptInboxListener } from './lib/inboxListener';
 import { syncNativeStatusBar } from './lib/statusBarTheme';
@@ -46,6 +46,7 @@ export function App() {
   const [budgets, setBudgets] = useState<BudgetItem[]>(DEMO_BUDGETS);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
   const [inboxNotice, setInboxNotice] = useState<string | null>(null);
 
   const [authReady, setAuthReady] = useState<boolean>(!desktopApi);
@@ -84,6 +85,7 @@ export function App() {
       if (status.isUnlocked) {
         void desktopApi?.getState().then(applyDesktopState);
         void desktopApi?.getBackupStatus().then(setBackupStatus);
+        void desktopApi?.getLlmStatus().then(setLlmStatus);
       }
     });
   }, []);
@@ -307,6 +309,7 @@ export function App() {
       setAdminUsername(res.auth.adminUsername);
       applyDesktopState(res.state);
       setBackupStatus(await desktopApi.getBackupStatus());
+      setLlmStatus(await desktopApi.getLlmStatus());
     } else {
       const meta = await setupWebAdmin(username, password);
       setIsConfigured(true);
@@ -323,6 +326,7 @@ export function App() {
       setAdminUsername(res.auth.adminUsername);
       applyDesktopState(res.state);
       setBackupStatus(await desktopApi.getBackupStatus());
+      setLlmStatus(await desktopApi.getLlmStatus());
     } else {
       await verifyWebAdmin(username, password);
       setIsUnlocked(true);
@@ -417,6 +421,11 @@ export function App() {
           <>
             <ReceiptUploader
               onIngestTransaction={(tx) => void handleIngestTransaction(tx)}
+              onDesktopStateUpdate={(next) => {
+                applyDesktopState(next);
+                void refreshBackupStatus();
+              }}
+              llmStatus={llmStatus}
               activeMemberId={selectedMemberId}
               activeMemberName={selectedMember?.displayName ?? 'Alex'}
             />
@@ -445,12 +454,17 @@ export function App() {
                 );
               }
             }}
-            onAutoGenerateBudgets={() => {
+            onAutoGenerateBudgets={async () => {
+              if (desktopApi && llmStatus?.mode === 'local' && llmStatus.available) {
+                const res = await desktopApi.generateBudgetsWithLlm(budgets, totalHouseholdIncome);
+                applyDesktopState(res.state);
+                await refreshBackupStatus();
+                return res.summary;
+              }
               if (desktopApi) {
-                void desktopApi.resetAiBudgets().then((next) => {
-                  applyDesktopState(next);
-                  void refreshBackupStatus();
-                });
+                const next = await desktopApi.resetAiBudgets();
+                applyDesktopState(next);
+                await refreshBackupStatus();
               } else {
                 setBudgets((prev) =>
                   prev.map((b) => ({
@@ -513,6 +527,15 @@ export function App() {
             }
             adminUsername={adminUsername}
             onChangePassword={handleChangePassword}
+            llmStatus={llmStatus}
+            onRefreshLlm={
+              desktopApi ? () => void desktopApi?.getLlmStatus().then(setLlmStatus) : undefined
+            }
+            onUpdateLlmConfig={
+              desktopApi
+                ? (cfg) => void desktopApi?.setLlmConfig(cfg).then(setLlmStatus)
+                : undefined
+            }
           />
         )}
       </main>

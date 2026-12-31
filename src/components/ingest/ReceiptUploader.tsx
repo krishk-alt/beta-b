@@ -1,13 +1,15 @@
 import { Camera, CheckCircle2, FileSpreadsheet, Layers, Send, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { captureNativeReceipt, compressReceiptImage, computeSha256Hex } from '../../lib/cameraNative';
-import { desktopApi } from '../../lib/desktopBridge';
+import { desktopApi, type LlmStatus, type LocalDbState } from '../../lib/desktopBridge';
 import { sendReceiptToMacInbox } from '../../lib/inboxListener';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import type { Transaction } from '../../types';
 
 interface ReceiptUploaderProps {
   onIngestTransaction: (tx: Transaction) => void;
+  onDesktopStateUpdate?: (state: LocalDbState) => void;
+  llmStatus?: LlmStatus | null;
   activeMemberId: string;
   activeMemberName?: string;
 }
@@ -24,6 +26,8 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 export function ReceiptUploader({
   onIngestTransaction,
+  onDesktopStateUpdate,
+  llmStatus,
   activeMemberId,
   activeMemberName = 'Alex',
 }: ReceiptUploaderProps) {
@@ -148,10 +152,30 @@ export function ReceiptUploader({
         return;
       }
 
+      if (llmStatus?.mode === 'local' && llmStatus.available) {
+        setStatusMessage(`Parsing "${file.name}" locally with ${llmStatus.model}...`);
+        try {
+          const text = await file.text();
+          const parsed = await desktopApi.parseStatementWithLlm(text, memberId, file.name);
+          onDesktopStateUpdate?.(parsed.state);
+          setStatusMessage(
+            `Local LLM (${llmStatus.model}) extracted ${parsed.transactions.length} CAD transactions into encrypted SQLite${
+              vaultRes.purged ? ' (raw file auto-purged).' : ' & encrypted vault.'
+            }`
+          );
+          return;
+        } catch (err) {
+          setStatusMessage(
+            `Saved to encrypted vault, but local LLM parse failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+          return;
+        }
+      }
+
       setStatusMessage(
         vaultRes.purged
           ? `Statement "${file.name}" parsed & raw PDF auto-purged (Auto-Purge enabled).`
-          : `Statement "${file.name}" saved to local vault (${vaultRes.storageKey}) & indexed in SQLite.`
+          : `Statement "${file.name}" saved to encrypted vault (${vaultRes.storageKey}) & indexed in SQLite.`
       );
       return;
     }

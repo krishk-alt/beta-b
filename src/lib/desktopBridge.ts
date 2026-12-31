@@ -44,6 +44,17 @@ export interface VaultSaveResult {
   vaultDir: string;
 }
 
+export type LlmMode = 'local' | 'cloud';
+
+export interface LlmStatus {
+  available: boolean;
+  mode: LlmMode;
+  endpoint: string;
+  model: string;
+  installedModels: string[];
+  error?: string;
+}
+
 export interface AuthStatus {
   isConfigured: boolean;
   isUnlocked: boolean;
@@ -76,6 +87,21 @@ export interface BetaBDesktopApi {
   backupNow: (force?: boolean) => Promise<BackupStatus>;
   connectGoogleDrive: (clientId: string, clientSecret?: string) => Promise<BackupStatus>;
   disconnectGoogleDrive: () => Promise<BackupStatus>;
+  getLlmStatus: () => Promise<LlmStatus>;
+  setLlmConfig: (cfg: { mode?: LlmMode; endpoint?: string; model?: string }) => Promise<LlmStatus>;
+  parseStatementWithLlm: (
+    rawText: string,
+    memberId: string,
+    accountLabel?: string
+  ) => Promise<{ transactions: Transaction[]; state: LocalDbState }>;
+  parseReceiptWithLlm: (
+    base64Image: string,
+    memberId: string
+  ) => Promise<{ transaction: Transaction; state: LocalDbState }>;
+  generateBudgetsWithLlm: (
+    currentBudgets: BudgetItem[],
+    monthlyIncome: number
+  ) => Promise<{ summary: string; state: LocalDbState }>;
 }
 
 declare global {

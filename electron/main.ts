@@ -3,12 +3,14 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import { AuthStore } from './cryptoVault';
 import { LocalDatabase, type VaultSaveInput } from './db';
 import { GoogleDriveBackupManager } from './gdriveBackup';
-import type { HouseholdMember, Transaction } from '../src/types';
+import { LocalLlmService, type LlmConfig } from './localLlm';
+import type { BudgetItem, HouseholdMember, Transaction } from '../src/types';
 
 let mainWindow: BrowserWindow | null = null;
 let db: LocalDatabase;
 let authStore: AuthStore;
 let backupManager: GoogleDriveBackupManager;
+let localLlm: LocalLlmService;
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -39,6 +41,7 @@ app.whenReady().then(() => {
   db = new LocalDatabase();
   backupManager = new GoogleDriveBackupManager(db);
   backupManager.startScheduler();
+  localLlm = new LocalLlmService(userDataDir);
 
   // Auth & Encryption-at-Rest IPC
   ipcMain.handle('betaB:getAuthStatus', () => ({
@@ -136,6 +139,43 @@ app.whenReady().then(() => {
     backupManager.connectGoogleDrive(clientId, clientSecret)
   );
   ipcMain.handle('betaB:disconnectGoogleDrive', () => backupManager.disconnectGoogleDrive());
+
+  // Local LLM (Ollama) IPC
+  ipcMain.handle('betaB:getLlmStatus', () => localLlm.getStatus());
+  ipcMain.handle('betaB:setLlmConfig', async (_e, cfg: Partial<LlmConfig>) => {
+    localLlm.setConfig(cfg);
+    return localLlm.getStatus();
+  });
+  ipcMain.handle(
+    'betaB:parseStatementWithLlm',
+    async (_e, rawText: string, memberId: string, accountLabel?: string) => {
+      const txs = await localLlm.parseStatementText(rawText, memberId, accountLabel);
+      for (const tx of txs) {
+        db.addTransaction(tx);
+      }
+      return { transactions: txs, state: db.getFullState() };
+    }
+  );
+  ipcMain.handle(
+    'betaB:parseReceiptWithLlm',
+    async (_e, base64Image: string, memberId: string) => {
+      const tx = await localLlm.parseReceiptImage(base64Image, memberId);
+      db.addTransaction(tx);
+      return { transaction: tx, state: db.getFullState() };
+    }
+  );
+  ipcMain.handle(
+    'betaB:generateBudgetsWithLlm',
+    async (_e, currentBudgets: BudgetItem[], monthlyIncome: number) => {
+      const res = await localLlm.generateBudgetRecommendations(currentBudgets, monthlyIncome);
+      for (const b of res.budgets) {
+        if (b.id && typeof b.monthlyLimit === 'number' && b.monthlyLimit > 0) {
+          db.updateBudgetLimit(b.id, Math.round(b.monthlyLimit));
+        }
+      }
+      return { summary: res.summary, state: db.getFullState() };
+    }
+  );
 
   createWindow();
 

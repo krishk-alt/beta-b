@@ -27,4 +27,12 @@ contextBridge.exposeInMainWorld('betaBDesktop', {
   connectGoogleDrive: (clientId: string, clientSecret?: string) =>
     ipcRenderer.invoke('betaB:connectGoogleDrive', clientId, clientSecret),
   disconnectGoogleDrive: () => ipcRenderer.invoke('betaB:disconnectGoogleDrive'),
+  getLlmStatus: () => ipcRenderer.invoke('betaB:getLlmStatus'),
+  setLlmConfig: (cfg: unknown) => ipcRenderer.invoke('betaB:setLlmConfig', cfg),
+  parseStatementWithLlm: (rawText: string, memberId: string, accountLabel?: string) =>
+    ipcRenderer.invoke('betaB:parseStatementWithLlm', rawText, memberId, accountLabel),
+  parseReceiptWithLlm: (base64Image: string, memberId: string) =>
+    ipcRenderer.invoke('betaB:parseReceiptWithLlm', base64Image, memberId),
+  generateBudgetsWithLlm: (currentBudgets: unknown, monthlyIncome: number) =>
+    ipcRenderer.invoke('betaB:generateBudgetsWithLlm', currentBudgets, monthlyIncome),
 });

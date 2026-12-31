@@ -16,7 +16,7 @@ import type { BudgetItem, FinancialAccount } from '../../types';
 interface ProjectionSimProps {
   budgets: BudgetItem[];
   onUpdateBudgetLimit: (id: string, newLimit: number) => void;
-  onAutoGenerateBudgets: () => void;
+  onAutoGenerateBudgets: () => Promise<string | void> | void;
   accounts: FinancialAccount[];
   scopeLabel: string;
   isIndividualScope: boolean;
@@ -126,8 +126,14 @@ export function ProjectionSim({
           <button
             type="button"
             onClick={() => {
-              onAutoGenerateBudgets();
-              setAiBannerMsg('Gemini 2.5 Pro reset category caps to 12-month seasonal baselines.');
+              setAiBannerMsg('Generating CAD budgets...');
+              void Promise.resolve(onAutoGenerateBudgets()).then((msg) => {
+                setAiBannerMsg(
+                  typeof msg === 'string' && msg
+                    ? msg
+                    : 'Reset category caps to 12-month seasonal baselines.'
+                );
+              });
             }}
             className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 dark:bg-emerald-400 dark:text-slate-950 dark:hover:bg-emerald-300"
           >
