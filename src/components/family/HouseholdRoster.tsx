@@ -1,13 +1,16 @@
-import { Cloud, CloudOff, Cpu, Database, HardDrive, Landmark, Lock, Plus, RefreshCw, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
+import { Check, Cloud, CloudOff, Cpu, Database, HardDrive, Lock, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Tags, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useState } from 'react';
+import { ASSIGNABLE_CATEGORIES } from '../../lib/categories';
 import type { BackupStatus, LlmMode, LlmStatus } from '../../lib/desktopBridge';
 import { formatCAD } from '../../lib/format';
-import type { BucketType, FinancialAccount, HouseholdMember, HouseholdSettings, MemberRole } from '../../types';
+import type { CategoryType, HouseholdMember, HouseholdSettings, MemberRole, MerchantRule } from '../../types';
 
 interface HouseholdRosterProps {
   household: HouseholdSettings;
   members: HouseholdMember[];
-  onAddMember: (name: string, role: MemberRole) => void;
+  onUpdateHouseholdName?: (name: string) => void;
+  onAddMember: (name: string, role: MemberRole, monthlyIncome?: number) => void;
+  onUpdateMember?: (id: string, updates: { displayName?: string; role?: MemberRole; monthlyIncome?: number }) => void;
   onRemoveMember: (id: string) => void;
   onToggleAutoPurge: () => void;
   backupStatus?: BackupStatus | null;
@@ -19,9 +22,11 @@ interface HouseholdRosterProps {
   llmStatus?: LlmStatus | null;
   onRefreshLlm?: () => void;
   onUpdateLlmConfig?: (cfg: { mode?: LlmMode; model?: string }) => void;
-  accounts?: FinancialAccount[];
-  onAddAccount?: (account: Omit<FinancialAccount, 'id' | 'householdId'>) => void;
-  onRemoveAccount?: (id: string) => void;
+  onOpenWizard?: () => void;
+  merchantRules?: MerchantRule[];
+  uniqueMerchants?: string[];
+  onUpsertMerchantRule?: (pattern: string, category: CategoryType) => void;
+  onRemoveMerchantRule?: (ruleId: string) => void;
 }
 
 const AVATAR_PALETTE = ['#059669', '#4F46E5', '#0EA5E9', '#F59E0B', '#EC4899', '#8B5CF6'];
@@ -29,7 +34,9 @@ const AVATAR_PALETTE = ['#059669', '#4F46E5', '#0EA5E9', '#F59E0B', '#EC4899', '
 export function HouseholdRoster({
   household,
   members,
+  onUpdateHouseholdName,
   onAddMember,
+  onUpdateMember,
   onRemoveMember,
   onToggleAutoPurge,
   backupStatus,
@@ -41,17 +48,25 @@ export function HouseholdRoster({
   llmStatus,
   onRefreshLlm,
   onUpdateLlmConfig,
-  accounts = [],
-  onAddAccount,
-  onRemoveAccount,
+  onOpenWizard,
+  merchantRules = [],
+  uniqueMerchants = [],
+  onUpsertMerchantRule,
+  onRemoveMerchantRule,
 }: HouseholdRosterProps) {
+  const [rulePattern, setRulePattern] = useState('');
+  const [ruleCategory, setRuleCategory] = useState<CategoryType>('Groceries');
+  const [hhNameDraft, setHhNameDraft] = useState(household.name);
+  const [hhSaved, setHhSaved] = useState(false);
+
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<MemberRole>('adult');
-  const [accName, setAccName] = useState('');
-  const [accInst, setAccInst] = useState('');
-  const [accLast4, setAccLast4] = useState('');
-  const [accBucket, setAccBucket] = useState<BucketType>('Checking');
-  const [accBalance, setAccBalance] = useState('');
+  const [newIncome, setNewIncome] = useState('');
+
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editMemName, setEditMemName] = useState('');
+  const [editMemRole, setEditMemRole] = useState<MemberRole>('adult');
+  const [editMemIncome, setEditMemIncome] = useState('');
   const [driveClientId, setDriveClientId] = useState('');
   const [driveClientSecret, setDriveClientSecret] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
@@ -64,8 +79,9 @@ export function HouseholdRoster({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!newName.trim() || atLimit) return;
-    onAddMember(newName.trim(), newRole);
+    onAddMember(newName.trim(), newRole, Number(newIncome) || 0);
     setNewName('');
+    setNewIncome('');
   }
 
   async function handleConnectDrive(e: React.FormEvent) {
@@ -86,6 +102,57 @@ export function HouseholdRoster({
 
   return (
     <div className="space-y-4">
+      {/* General Settings & Household Name */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-extrabold text-slate-900 dark:text-slate-50">
+              Settings & Household Management
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Update household details, add/edit/remove members, manage accounts, AI engine, and security.
+            </p>
+          </div>
+          {onOpenWizard && (
+            <button
+              type="button"
+              onClick={onOpenWizard}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 dark:bg-emerald-400 dark:text-slate-950"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Launch Setup Wizard
+            </button>
+          )}
+        </div>
+
+        {onUpdateHouseholdName && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!hhNameDraft.trim()) return;
+              onUpdateHouseholdName(hhNameDraft.trim());
+              setHhSaved(true);
+              setTimeout(() => setHhSaved(false), 2000);
+            }}
+            className="mt-4 flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="text"
+              value={hhNameDraft}
+              onChange={(e) => setHhNameDraft(e.target.value)}
+              placeholder="Household Name"
+              className="min-w-48 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              {hhSaved ? 'Saved!' : 'Save Household Name'}
+            </button>
+          </form>
+        )}
+      </section>
+
       {/* 10-Member Household Roster */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -98,7 +165,7 @@ export function HouseholdRoster({
                 {household.name} — Household Roster ({members.length}/10)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Database trigger `trg_max_beta_b_members` caps households at 10 users.
+                Supports up to 10 household members.
               </p>
             </div>
           </div>
@@ -110,40 +177,124 @@ export function HouseholdRoster({
 
         {/* Member List */}
         <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {members.map((m, idx) => (
-            <div
-              key={m.id}
-              className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60"
-            >
-              <div className="flex items-center gap-3">
-                <span
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold text-white"
-                  style={{ backgroundColor: m.avatarColor || AVATAR_PALETTE[idx % AVATAR_PALETTE.length] }}
+          {members.map((m, idx) => {
+            const isEditing = editingMemberId === m.id;
+            if (isEditing && onUpdateMember) {
+              return (
+                <form
+                  key={m.id}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onUpdateMember(m.id, {
+                      displayName: editMemName.trim(),
+                      role: editMemRole,
+                      monthlyIncome: Number(editMemIncome) || 0,
+                    });
+                    setEditingMemberId(null);
+                  }}
+                  className="space-y-2 rounded-xl border border-emerald-300 bg-emerald-50/40 p-3 dark:border-emerald-500/40 dark:bg-emerald-500/10"
                 >
-                  {m.initials}
-                </span>
-                <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
-                    {m.displayName}
-                  </p>
-                  <p className="text-[11px] capitalize text-slate-500 dark:text-slate-400">
-                    {m.role} • {m.monthlyIncome > 0 ? `${formatCAD(m.monthlyIncome)}/mo` : 'RESP Dependent'}
-                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={editMemName}
+                      onChange={(e) => setEditMemName(e.target.value)}
+                      className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    {m.role !== 'admin' && (
+                      <select
+                        value={editMemRole}
+                        onChange={(e) => setEditMemRole(e.target.value as MemberRole)}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        <option value="adult">Adult</option>
+                        <option value="dependent">Dependent</option>
+                      </select>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <input
+                      type="number"
+                      value={editMemIncome}
+                      onChange={(e) => setEditMemIncome(e.target.value)}
+                      placeholder="Monthly income (CAD)"
+                      className="w-36 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <div className="flex gap-1">
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-emerald-600 p-1.5 text-white"
+                        title="Save member"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingMemberId(null)}
+                        className="rounded-lg bg-slate-200 p-1.5 text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                        title="Cancel"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              );
+            }
+
+            return (
+              <div
+                key={m.id}
+                className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60"
+              >
+                <div className="flex items-center gap-3">
+                  <span
+                    className="flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold text-white"
+                    style={{ backgroundColor: m.avatarColor || AVATAR_PALETTE[idx % AVATAR_PALETTE.length] }}
+                  >
+                    {m.initials}
+                  </span>
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                      {m.displayName}
+                    </p>
+                    <p className="text-[11px] capitalize text-slate-500 dark:text-slate-400">
+                      {m.role} • {m.monthlyIncome > 0 ? `${formatCAD(m.monthlyIncome)}/mo` : 'No income set'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {onUpdateMember && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingMemberId(m.id);
+                        setEditMemName(m.displayName);
+                        setEditMemRole(m.role);
+                        setEditMemIncome(String(m.monthlyIncome || 0));
+                      }}
+                      aria-label={`Edit ${m.displayName}`}
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {m.role !== 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveMember(m.id)}
+                      aria-label={`Remove ${m.displayName}`}
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
               </div>
-
-              {m.role !== 'admin' && (
-                <button
-                  type="button"
-                  onClick={() => onRemoveMember(m.id)}
-                  aria-label={`Remove ${m.displayName}`}
-                  className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Add Member Form */}
@@ -154,7 +305,7 @@ export function HouseholdRoster({
             onChange={(e) => setNewName(e.target.value)}
             placeholder={atLimit ? 'Household limit (10/10) reached' : 'Add family member name...'}
             disabled={atLimit}
-            className="min-w-48 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="min-w-44 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
           />
           <select
             value={newRole}
@@ -165,6 +316,14 @@ export function HouseholdRoster({
             <option value="adult">Adult</option>
             <option value="dependent">Dependent (RESP)</option>
           </select>
+          <input
+            type="number"
+            value={newIncome}
+            onChange={(e) => setNewIncome(e.target.value)}
+            placeholder="Monthly income (CAD)"
+            disabled={atLimit}
+            className="w-36 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          />
           <button
             type="submit"
             disabled={atLimit || !newName.trim()}
@@ -176,123 +335,94 @@ export function HouseholdRoster({
         </form>
       </section>
 
-      {/* Canadian Financial Accounts Manager */}
-      {onAddAccount && (
+      {/* Merchant Category Rules (Auto-Learning) */}
+      {onUpsertMerchantRule && (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-[#111827]">
           <div className="flex items-center gap-2.5">
-            <Landmark className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+            <Tags className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
             <div>
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
-                Canadian Accounts & Wealth Buckets ({accounts.length})
+                Merchant Category Rules ({merchantRules.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Add your TFSA, RRSP, RESP, Investments, Checking, Savings, or Credit Card accounts.
+                Map any merchant or transaction keyword to a category. Applies immediately to all matching transactions and future uploads.
               </p>
             </div>
           </div>
 
-          {accounts.length > 0 && (
-            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {accounts.map((a) => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!rulePattern.trim()) return;
+              onUpsertMerchantRule(rulePattern.trim(), ruleCategory);
+              setRulePattern('');
+            }}
+            className="mt-4 flex flex-wrap gap-2"
+          >
+            <input
+              type="text"
+              list="beta-b-unique-merchants"
+              value={rulePattern}
+              onChange={(e) => setRulePattern(e.target.value)}
+              placeholder="Merchant or keyword (e.g. COSTCO, ACME)..."
+              className="min-w-48 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+            <datalist id="beta-b-unique-merchants">
+              {uniqueMerchants.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+            <select
+              value={ruleCategory}
+              onChange={(e) => setRuleCategory(e.target.value as CategoryType)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              {ASSIGNABLE_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              disabled={!rulePattern.trim()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-400 dark:text-slate-950"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Save & Apply to All
+            </button>
+          </form>
+
+          {merchantRules.length > 0 && (
+            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {merchantRules.map((rule) => (
                 <div
-                  key={a.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/60"
+                  key={rule.id}
+                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/60"
                 >
                   <div>
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-50">
-                      {a.accountName} <span className="text-xs text-slate-500">({a.bucketType})</span>
-                    </p>
-                    <p className="font-mono-num text-xs text-slate-500 dark:text-slate-400">
-                      {a.institution} {a.last4 ? `••${a.last4}` : ''} • {formatCAD(a.currentBalance)}
-                    </p>
+                    <span className="font-mono-num font-bold text-slate-900 dark:text-slate-50">
+                      {rule.merchantPattern}
+                    </span>
+                    <span className="mx-1.5 text-slate-400">→</span>
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                      {rule.category}
+                    </span>
                   </div>
-                  {onRemoveAccount && (
+                  {onRemoveMerchantRule && (
                     <button
                       type="button"
-                      onClick={() => onRemoveAccount(a.id)}
-                      aria-label={`Remove ${a.accountName}`}
-                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                      onClick={() => onRemoveMerchantRule(rule.id)}
+                      aria-label={`Delete rule ${rule.merchantPattern}`}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
               ))}
             </div>
           )}
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!accName.trim()) return;
-              onAddAccount({
-                memberId: null,
-                isShared: true,
-                accountName: accName.trim(),
-                institution: accInst.trim() || 'Bank',
-                last4: accLast4.trim().slice(0, 4),
-                bucketType: accBucket,
-                currentBalance: Number(accBalance) || 0,
-              });
-              setAccName('');
-              setAccInst('');
-              setAccLast4('');
-              setAccBalance('');
-            }}
-            className="mt-4 flex flex-wrap gap-2"
-          >
-            <input
-              type="text"
-              required
-              value={accName}
-              onChange={(e) => setAccName(e.target.value)}
-              placeholder="Account name (e.g. Wealthsimple TFSA)"
-              className="min-w-44 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            />
-            <input
-              type="text"
-              value={accInst}
-              onChange={(e) => setAccInst(e.target.value)}
-              placeholder="Institution"
-              className="w-32 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            />
-            <input
-              type="text"
-              maxLength={4}
-              value={accLast4}
-              onChange={(e) => setAccLast4(e.target.value)}
-              placeholder="Last 4"
-              className="w-20 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            />
-            <select
-              value={accBucket}
-              onChange={(e) => setAccBucket(e.target.value as BucketType)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            >
-              <option value="TFSA">TFSA</option>
-              <option value="RRSP">RRSP</option>
-              <option value="RESP">RESP</option>
-              <option value="Investments">Investments</option>
-              <option value="Checking">Checking</option>
-              <option value="Savings">Savings</option>
-              <option value="Credit Card">Credit Card</option>
-            </select>
-            <input
-              type="number"
-              step="0.01"
-              value={accBalance}
-              onChange={(e) => setAccBalance(e.target.value)}
-              placeholder="Balance (CAD)"
-              className="w-32 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 dark:bg-emerald-400 dark:text-slate-950"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Account
-            </button>
-          </form>
         </section>
       )}
 

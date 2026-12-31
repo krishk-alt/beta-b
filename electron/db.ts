@@ -6,11 +6,17 @@ import initSqlJs, { type Database, type SqlValue } from 'sql.js';
 import { decryptBuffer, encryptBuffer } from './cryptoVault';
 import type {
   BudgetItem,
+  CategoryType,
+  CreditCardDueDate,
   FinancialAccount,
   HouseholdMember,
   HouseholdSettings,
+  LoanItem,
+  LoanType,
   MemberRole,
+  MerchantRule,
   Transaction,
+  TxType,
 } from '../src/types';
 
 export interface LocalDbState {
@@ -19,6 +25,9 @@ export interface LocalDbState {
   accounts: FinancialAccount[];
   transactions: Transaction[];
   budgets: BudgetItem[];
+  loans: LoanItem[];
+  cardDueDates: CreditCardDueDate[];
+  merchantRules: MerchantRule[];
   dbPath: string;
   dbHash: string;
 }
@@ -114,6 +123,47 @@ CREATE TABLE IF NOT EXISTS beta_b_budgets (
   ai_recommended_limit REAL NOT NULL,
   current_spend REAL NOT NULL DEFAULT 0,
   is_ai_generated INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS beta_b_loans (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES beta_b_households(id) ON DELETE CASCADE,
+  member_id TEXT REFERENCES beta_b_members(id) ON DELETE SET NULL,
+  account_id TEXT REFERENCES beta_b_accounts(id) ON DELETE SET NULL,
+  account_label TEXT NOT NULL,
+  loan_type TEXT NOT NULL DEFAULT 'cash_advance',
+  principal_amount REAL NOT NULL,
+  amount_paid REAL NOT NULL DEFAULT 0,
+  remaining_balance REAL NOT NULL,
+  promo_apr REAL NOT NULL DEFAULT 0,
+  regular_apr REAL NOT NULL DEFAULT 20.99,
+  promo_end_date TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS beta_b_card_due_dates (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES beta_b_households(id) ON DELETE CASCADE,
+  account_id TEXT REFERENCES beta_b_accounts(id) ON DELETE SET NULL,
+  account_label TEXT NOT NULL,
+  statement_date TEXT,
+  due_date TEXT NOT NULL,
+  minimum_payment REAL NOT NULL DEFAULT 0,
+  statement_balance REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(household_id, account_label, due_date)
+);
+
+CREATE TABLE IF NOT EXISTS beta_b_merchant_rules (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES beta_b_households(id) ON DELETE CASCADE,
+  merchant_pattern TEXT NOT NULL,
+  category TEXT NOT NULL,
+  tx_type TEXT NOT NULL DEFAULT 'expense',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(household_id, merchant_pattern)
 );
 `;
 
@@ -363,12 +413,57 @@ export class LocalDatabase {
       isAiGenerated: Boolean(r.is_ai_generated),
     }));
 
+    const loans = this.queryAll<Record<string, unknown>>(
+      'SELECT * FROM beta_b_loans ORDER BY status ASC, promo_end_date ASC'
+    ).map((r) => ({
+      id: String(r.id),
+      householdId: String(r.household_id),
+      memberId: r.member_id ? String(r.member_id) : null,
+      accountId: r.account_id ? String(r.account_id) : null,
+      accountLabel: String(r.account_label),
+      loanType: r.loan_type as LoanType,
+      principalAmount: Number(r.principal_amount),
+      amountPaid: Number(r.amount_paid),
+      remainingBalance: Number(r.remaining_balance),
+      promoApr: Number(r.promo_apr),
+      regularApr: Number(r.regular_apr),
+      promoEndDate: r.promo_end_date ? String(r.promo_end_date) : null,
+      status: (r.status as 'active' | 'paid_off') ?? 'active',
+      notes: String(r.notes ?? ''),
+    }));
+
+    const cardDueDates = this.queryAll<Record<string, unknown>>(
+      'SELECT * FROM beta_b_card_due_dates ORDER BY due_date DESC'
+    ).map((r) => ({
+      id: String(r.id),
+      householdId: String(r.household_id),
+      accountId: r.account_id ? String(r.account_id) : null,
+      accountLabel: String(r.account_label),
+      statementDate: r.statement_date ? String(r.statement_date) : null,
+      dueDate: String(r.due_date),
+      minimumPayment: Number(r.minimum_payment),
+      statementBalance: Number(r.statement_balance),
+    }));
+
+    const merchantRules = this.queryAll<Record<string, unknown>>(
+      'SELECT * FROM beta_b_merchant_rules ORDER BY merchant_pattern ASC'
+    ).map((r) => ({
+      id: String(r.id),
+      householdId: String(r.household_id),
+      merchantPattern: String(r.merchant_pattern),
+      category: r.category as CategoryType,
+      txType: r.tx_type as TxType,
+    }));
+
     return {
       household,
       members,
       accounts,
       transactions,
       budgets,
+      loans,
+      cardDueDates,
+      merchantRules,
       dbPath: this.dbPath,
       dbHash: this.getDatabaseHash(),
     };
@@ -456,6 +551,31 @@ export class LocalDatabase {
     this.persist();
   }
 
+  public updateMember(id: string, updates: { displayName?: string; role?: MemberRole; monthlyIncome?: number }): void {
+    const existing = this.queryAll<Record<string, unknown>>(
+      `SELECT * FROM beta_b_members WHERE id = ? LIMIT 1`,
+      [id]
+    )[0];
+    if (!existing) return;
+
+    const displayName = updates.displayName?.trim() || String(existing.display_name);
+    const initials =
+      displayName
+        .split(/\s+/)
+        .map((w) => w[0]?.toUpperCase() ?? '')
+        .join('')
+        .slice(0, 2) || String(existing.initials);
+    const role = existing.role === 'admin' ? 'admin' : updates.role ?? (existing.role as MemberRole);
+    const monthlyIncome =
+      updates.monthlyIncome !== undefined ? Number(updates.monthlyIncome) : Number(existing.monthly_income);
+
+    this.requireDb().run(
+      `UPDATE beta_b_members SET display_name = ?, initials = ?, role = ?, monthly_income = ? WHERE id = ?`,
+      [displayName, initials, role, monthlyIncome, id]
+    );
+    this.persist();
+  }
+
   public removeMember(id: string): void {
     this.requireDb().run(`DELETE FROM beta_b_members WHERE id = ? AND role != 'admin'`, [id]);
     this.persist();
@@ -486,6 +606,101 @@ export class LocalDatabase {
     this.persist();
   }
 
+  public updateAccount(
+    id: string,
+    updates: {
+      accountName?: string;
+      institution?: string;
+      last4?: string;
+      bucketType?: FinancialAccount['bucketType'];
+      currentBalance?: number;
+      memberId?: string | null;
+    }
+  ): void {
+    const existing = this.queryAll<Record<string, unknown>>(
+      `SELECT * FROM beta_b_accounts WHERE id = ? LIMIT 1`,
+      [id]
+    )[0];
+    if (!existing) return;
+
+    const accountName = updates.accountName?.trim() || String(existing.account_name);
+    const institution = updates.institution?.trim() || String(existing.institution);
+    const last4 = updates.last4 !== undefined ? updates.last4.trim().slice(0, 4) : String(existing.last4);
+    const bucketType = updates.bucketType ?? (existing.bucket_type as FinancialAccount['bucketType']);
+    const currentBalance =
+      updates.currentBalance !== undefined ? Number(updates.currentBalance) : Number(existing.current_balance);
+    const memberId = updates.memberId !== undefined ? updates.memberId : (existing.member_id ? String(existing.member_id) : null);
+    const isShared = memberId === null ? 1 : 0;
+
+    this.requireDb().run(
+      `UPDATE beta_b_accounts
+       SET account_name = ?, institution = ?, last4 = ?, bucket_type = ?, current_balance = ?, member_id = ?, is_shared = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+      [accountName, institution, last4, bucketType, currentBalance, memberId, isShared, id]
+    );
+    this.persist();
+  }
+
+  public upsertAccountFromStatement(info: {
+    accountName: string;
+    institution: string;
+    last4: string;
+    bucketType: FinancialAccount['bucketType'];
+    memberId: string | null;
+    endingBalance?: number | null;
+  }): FinancialAccount {
+    const cleanLast4 = info.last4.replace(/\D/g, '').slice(-4);
+    const existingRows = cleanLast4
+      ? this.queryAll<Record<string, unknown>>(
+          `SELECT * FROM beta_b_accounts WHERE last4 = ? AND bucket_type = ? LIMIT 1`,
+          [cleanLast4, info.bucketType]
+        )
+      : this.queryAll<Record<string, unknown>>(
+          `SELECT * FROM beta_b_accounts WHERE LOWER(account_name) = LOWER(?) LIMIT 1`,
+          [info.accountName]
+        );
+
+    if (existingRows.length > 0) {
+      const row = existingRows[0];
+      const id = String(row.id);
+      if (info.endingBalance != null && !Number.isNaN(info.endingBalance)) {
+        this.requireDb().run(
+          `UPDATE beta_b_accounts SET current_balance = ?, updated_at = datetime('now') WHERE id = ?`,
+          [info.endingBalance, id]
+        );
+        this.persist();
+      }
+      return {
+        id,
+        householdId: String(row.household_id),
+        memberId: row.member_id ? String(row.member_id) : info.memberId,
+        isShared: row.member_id ? false : info.memberId === null,
+        accountName: String(row.account_name),
+        institution: String(row.institution),
+        last4: String(row.last4),
+        bucketType: row.bucket_type as FinancialAccount['bucketType'],
+        currentBalance:
+          info.endingBalance != null && !Number.isNaN(info.endingBalance)
+            ? info.endingBalance
+            : Number(row.current_balance),
+      };
+    }
+
+    const created: FinancialAccount = {
+      id: `acc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      householdId: 'hh-local-001',
+      memberId: info.memberId,
+      isShared: info.memberId === null,
+      accountName: info.accountName,
+      institution: info.institution,
+      last4: cleanLast4,
+      bucketType: info.bucketType,
+      currentBalance: info.endingBalance != null && !Number.isNaN(info.endingBalance) ? info.endingBalance : 0,
+    };
+    this.addAccount(created);
+    return created;
+  }
+
   public updateBudgetLimit(id: string, newLimit: number): void {
     this.requireDb().run(`UPDATE beta_b_budgets SET monthly_limit = ?, is_ai_generated = 0 WHERE id = ?`, [
       newLimit,
@@ -509,6 +724,261 @@ export class LocalDatabase {
   public setGmailLastSync(iso: string): void {
     this.requireDb().run(`UPDATE beta_b_households SET last_gmail_sync_at = ?`, [iso]);
     this.persist();
+  }
+
+  public upsertLoanFromStatement(input: {
+    memberId: string | null;
+    accountId: string | null;
+    accountLabel: string;
+    loanType: LoanType;
+    principalAmount: number;
+    promoApr: number;
+    regularApr: number;
+    promoEndDate: string | null;
+    notes: string;
+  }): void {
+    if (input.principalAmount <= 0) return;
+    const existing = this.queryAll<Record<string, unknown>>(
+      `SELECT * FROM beta_b_loans WHERE account_label = ? AND loan_type = ? AND status = 'active' LIMIT 1`,
+      [input.accountLabel, input.loanType]
+    )[0];
+
+    if (existing) {
+      const paid = Number(existing.amount_paid);
+      const remaining = Math.max(0, input.principalAmount - paid);
+      this.requireDb().run(
+        `UPDATE beta_b_loans
+         SET principal_amount = ?, remaining_balance = ?, promo_apr = ?, regular_apr = ?,
+             promo_end_date = COALESCE(?, promo_end_date), notes = ?,
+             status = CASE WHEN ? <= 0 THEN 'paid_off' ELSE 'active' END
+         WHERE id = ?`,
+        [
+          input.principalAmount,
+          remaining,
+          input.promoApr,
+          input.regularApr,
+          input.promoEndDate,
+          input.notes,
+          remaining,
+          String(existing.id),
+        ]
+      );
+      this.persist();
+      return;
+    }
+
+    this.requireDb().run(
+      `INSERT INTO beta_b_loans (
+        id, household_id, member_id, account_id, account_label, loan_type,
+        principal_amount, amount_paid, remaining_balance, promo_apr, regular_apr,
+        promo_end_date, status, notes
+      ) VALUES (?, 'hh-local-001', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'active', ?)`,
+      [
+        `loan-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        input.memberId,
+        input.accountId,
+        input.accountLabel,
+        input.loanType,
+        input.principalAmount,
+        input.principalAmount,
+        input.promoApr,
+        input.regularApr,
+        input.promoEndDate,
+        input.notes,
+      ]
+    );
+    this.persist();
+  }
+
+  public recordLoanPayment(loanId: string, paymentAmount: number): void {
+    const existing = this.queryAll<Record<string, unknown>>(
+      `SELECT * FROM beta_b_loans WHERE id = ? LIMIT 1`,
+      [loanId]
+    )[0];
+    if (!existing) return;
+    const principal = Number(existing.principal_amount);
+    const nextPaid = Math.max(0, Number(existing.amount_paid) + paymentAmount);
+    const remaining = Math.max(0, principal - nextPaid);
+    const status = remaining <= 0.01 ? 'paid_off' : 'active';
+
+    this.requireDb().run(
+      `UPDATE beta_b_loans SET amount_paid = ?, remaining_balance = ?, status = ? WHERE id = ?`,
+      [nextPaid, remaining, status, loanId]
+    );
+    this.persist();
+  }
+
+  public updateLoan(
+    loanId: string,
+    updates: { amountPaid?: number; promoApr?: number; regularApr?: number; promoEndDate?: string | null }
+  ): void {
+    const existing = this.queryAll<Record<string, unknown>>(
+      `SELECT * FROM beta_b_loans WHERE id = ? LIMIT 1`,
+      [loanId]
+    )[0];
+    if (!existing) return;
+
+    const principal = Number(existing.principal_amount);
+    const amountPaid =
+      updates.amountPaid !== undefined ? Math.max(0, updates.amountPaid) : Number(existing.amount_paid);
+    const remaining = Math.max(0, principal - amountPaid);
+    const promoApr = updates.promoApr !== undefined ? updates.promoApr : Number(existing.promo_apr);
+    const regularApr =
+      updates.regularApr !== undefined ? updates.regularApr : Number(existing.regular_apr);
+    const promoEndDate =
+      updates.promoEndDate !== undefined
+        ? updates.promoEndDate
+        : existing.promo_end_date
+        ? String(existing.promo_end_date)
+        : null;
+    const status = remaining <= 0.01 ? 'paid_off' : 'active';
+
+    this.requireDb().run(
+      `UPDATE beta_b_loans
+       SET amount_paid = ?, remaining_balance = ?, promo_apr = ?, regular_apr = ?, promo_end_date = ?, status = ?
+       WHERE id = ?`,
+      [amountPaid, remaining, promoApr, regularApr, promoEndDate, status, loanId]
+    );
+    this.persist();
+  }
+
+  public removeLoan(loanId: string): void {
+    this.requireDb().run(`DELETE FROM beta_b_loans WHERE id = ?`, [loanId]);
+    this.persist();
+  }
+
+  public recordCardDueDate(input: {
+    accountId: string | null;
+    accountLabel: string;
+    statementDate: string | null;
+    dueDate: string;
+    minimumPayment: number;
+    statementBalance: number;
+  }): void {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)) return;
+    this.requireDb().run(
+      `INSERT INTO beta_b_card_due_dates (
+        id, household_id, account_id, account_label, statement_date, due_date, minimum_payment, statement_balance
+      ) VALUES (?, 'hh-local-001', ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(household_id, account_label, due_date) DO UPDATE SET
+        minimum_payment = excluded.minimum_payment,
+        statement_balance = excluded.statement_balance,
+        statement_date = COALESCE(excluded.statement_date, beta_b_card_due_dates.statement_date)`,
+      [
+        `due-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        input.accountId,
+        input.accountLabel,
+        input.statementDate,
+        input.dueDate,
+        input.minimumPayment,
+        input.statementBalance,
+      ]
+    );
+    this.persist();
+  }
+
+  public getMerchantRules(): MerchantRule[] {
+    return this.queryAll<Record<string, unknown>>(
+      'SELECT * FROM beta_b_merchant_rules ORDER BY merchant_pattern ASC'
+    ).map((r) => ({
+      id: String(r.id),
+      householdId: String(r.household_id),
+      merchantPattern: String(r.merchant_pattern),
+      category: r.category as CategoryType,
+      txType: r.tx_type as TxType,
+    }));
+  }
+
+  private inferTxTypeForCategory(category: CategoryType, fallback: TxType = 'expense'): TxType {
+    if (category === 'Income') return 'income';
+    if (category === 'Internal Transfer') return 'transfer';
+    if (category === 'Savings Contribution') return 'savings_contribution';
+    if (category === 'Uncategorized') return fallback;
+    return 'expense';
+  }
+
+  public upsertMerchantRule(
+    pattern: string,
+    category: CategoryType,
+    applyToExisting = true
+  ): void {
+    const cleanPattern = pattern.trim().toUpperCase();
+    if (!cleanPattern) return;
+    const txType = this.inferTxTypeForCategory(category);
+
+    this.requireDb().run(
+      `INSERT INTO beta_b_merchant_rules (id, household_id, merchant_pattern, category, tx_type)
+       VALUES (?, 'hh-local-001', ?, ?, ?)
+       ON CONFLICT(household_id, merchant_pattern) DO UPDATE SET
+         category = excluded.category,
+         tx_type = excluded.tx_type`,
+      [`rule-${Date.now()}-${Math.floor(Math.random() * 1000)}`, cleanPattern, category, txType]
+    );
+
+    if (applyToExisting) {
+      const likePattern = `%${cleanPattern}%`;
+      this.requireDb().run(
+        `UPDATE beta_b_transactions
+         SET category = ?, tx_type = ?
+         WHERE UPPER(merchant_clean) LIKE ? OR UPPER(merchant_raw) LIKE ?`,
+        [category, txType, likePattern, likePattern]
+      );
+    }
+    this.persist();
+  }
+
+  public removeMerchantRule(ruleId: string): void {
+    this.requireDb().run(`DELETE FROM beta_b_merchant_rules WHERE id = ?`, [ruleId]);
+    this.persist();
+  }
+
+  public updateTransactionCategory(
+    txId: string,
+    category: CategoryType,
+    learnRule = true
+  ): void {
+    const row = this.queryAll<Record<string, unknown>>(
+      `SELECT merchant_clean, tx_type FROM beta_b_transactions WHERE id = ? LIMIT 1`,
+      [txId]
+    )[0];
+    if (!row) return;
+
+    const txType = this.inferTxTypeForCategory(category, row.tx_type as TxType);
+    this.requireDb().run(
+      `UPDATE beta_b_transactions SET category = ?, tx_type = ? WHERE id = ?`,
+      [category, txType, txId]
+    );
+
+    if (learnRule) {
+      this.upsertMerchantRule(String(row.merchant_clean), category, true);
+    } else {
+      this.persist();
+    }
+  }
+
+  public recalculateMemberMonthlyIncome(memberId: string, fallbackEstimate: number | null): number | null {
+    const rows = this.queryAll<{ ym: string; total: number }>(
+      `SELECT substr(tx_date, 1, 7) as ym, SUM(amount) as total
+       FROM beta_b_transactions
+       WHERE member_id = ? AND tx_type = 'income' AND amount > 0
+       GROUP BY substr(tx_date, 1, 7)`,
+      [memberId]
+    );
+
+    const avg =
+      rows.length > 0
+        ? Math.round(rows.reduce((s, r) => s + Number(r.total), 0) / rows.length)
+        : fallbackEstimate;
+
+    if (avg != null && avg > 0) {
+      this.requireDb().run(`UPDATE beta_b_members SET monthly_income = ? WHERE id = ?`, [
+        avg,
+        memberId,
+      ]);
+      this.persist();
+      return avg;
+    }
+    return null;
   }
 
   public saveDocumentToVault(input: VaultSaveInput): VaultSaveResult {

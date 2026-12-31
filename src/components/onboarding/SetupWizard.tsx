@@ -121,31 +121,21 @@ export function SetupWizard({
     const memberId = members[0]?.id ?? 'mem-admin';
 
     for (const file of Array.from(files)) {
+      const ext = file.name.toLowerCase();
+      if (!ext.endsWith('.pdf') && !ext.endsWith('.csv') && !ext.endsWith('.txt')) {
+        setUploadLogs((prev) => [
+          ...prev,
+          { file: file.name, status: 'Rejected: Not a .pdf or .csv statement', ok: false },
+        ]);
+        continue;
+      }
+
       try {
         const buf = await file.arrayBuffer();
         const hash = await computeSha256Hex(buf);
         const base64Data = arrayBufferToBase64(buf);
 
         if (desktopApi) {
-          const vaultRes = await desktopApi.saveDocument({
-            fileName: file.name,
-            docType:
-              file.name.toLowerCase().includes('visa') || file.name.toLowerCase().includes('card')
-                ? 'cc_statement'
-                : 'bank_statement',
-            fileHash: hash,
-            base64Data,
-            uploadedBy: memberId,
-          });
-
-          if (vaultRes.duplicate) {
-            setUploadLogs((prev) => [
-              ...prev,
-              { file: file.name, status: 'Skipped (duplicate file hash)', ok: true },
-            ]);
-            continue;
-          }
-
           if (llmStatus?.mode === 'local' && llmStatus.available) {
             const parsed = await desktopApi.parseStatementWithLlm({
               fileName: file.name,
@@ -154,21 +144,48 @@ export function SetupWizard({
               memberId,
               accountLabel: file.name,
             });
+            await desktopApi.saveDocument({
+              fileName: file.name,
+              docType:
+                ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
+              fileHash: hash,
+              base64Data,
+              uploadedBy: memberId,
+            });
             onDesktopStateUpdate(parsed.state);
+            const ownerNote = parsed.ownerNameMatched
+              ? `assigned to ${parsed.ownerNameMatched}`
+              : 'Joint/Shared';
+            const loanNote =
+              parsed.loansCount > 0 ? ` • ${parsed.loansCount} loan(s) detected` : '';
+            const incomeNote =
+              parsed.monthlyIncomeDetected != null
+                ? ` • $${parsed.monthlyIncomeDetected.toLocaleString()}/mo income`
+                : '';
             setUploadLogs((prev) => [
               ...prev,
               {
                 file: file.name,
-                status: `Parsed ${parsed.transactions.length} CAD transactions via ${llmStatus.model}`,
+                status: `${parsed.transactions.length} txns • ${parsed.account.accountName} (${ownerNote})${incomeNote}${loanNote}`,
                 ok: true,
               },
             ]);
           } else {
+            const vaultRes = await desktopApi.saveDocument({
+              fileName: file.name,
+              docType:
+                ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
+              fileHash: hash,
+              base64Data,
+              uploadedBy: memberId,
+            });
             setUploadLogs((prev) => [
               ...prev,
               {
                 file: file.name,
-                status: 'Saved to encrypted vault (enable Ollama in Family tab to auto-parse)',
+                status: vaultRes.duplicate
+                  ? 'Skipped (duplicate file hash)'
+                  : 'Saved to encrypted vault (enable Ollama in Settings to auto-parse)',
                 ok: true,
               },
             ]);

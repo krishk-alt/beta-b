@@ -1,4 +1,7 @@
-import { Lock, Moon, ShieldCheck, ShieldAlert, Sun, Users } from 'lucide-react';
+import { Bell, CalendarClock, Lock, Moon, ShieldAlert, ShieldCheck, Sun, Users } from 'lucide-react';
+import { useState } from 'react';
+import type { CardDuePrediction } from '../../lib/dueDatePredictor';
+import { formatCAD } from '../../lib/format';
 import type { HouseholdMember } from '../../types';
 
 interface HeaderScopeBarProps {
@@ -10,6 +13,7 @@ interface HeaderScopeBarProps {
   gmailConnected: boolean;
   demoMode: boolean;
   onLockApp?: () => void;
+  cardPredictions?: CardDuePrediction[];
 }
 
 export function HeaderScopeBar({
@@ -21,7 +25,10 @@ export function HeaderScopeBar({
   gmailConnected,
   demoMode,
   onLockApp,
+  cardPredictions = [],
 }: HeaderScopeBarProps) {
+  const [notifOpen, setNotifOpen] = useState(false);
+  const activeAlerts = cardPredictions.filter((c) => c.isAlertActive);
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0B0F19]/90">
       <div className="mx-auto max-w-6xl px-4 py-3">
@@ -72,6 +79,81 @@ export function HeaderScopeBar({
                 {gmailConnected ? 'Gmail Ephemeral Scan Active' : 'Gmail Disconnected'}
               </span>
               <span className="sm:hidden">{gmailConnected ? 'Scanning' : 'Disconnected'}</span>
+            </div>
+
+            {/* Notification Bell (5 weekdays before credit card due date) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen((o) => !o)}
+                aria-label="Credit card payment notifications"
+                title="Credit card due date notifications"
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Bell className="h-4 w-4" />
+                {activeAlerts.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                    {activeAlerts.length}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-800 dark:bg-[#111827]">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 dark:border-slate-800">
+                    <span className="font-display text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                      Card Due Date Alerts
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      5 weekdays prior
+                    </span>
+                  </div>
+
+                  {cardPredictions.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No credit card due dates recorded yet. Upload a card statement to predict upcoming due dates.
+                    </p>
+                  ) : (
+                    <div className="mt-2.5 max-h-72 space-y-2.5 overflow-y-auto">
+                      {cardPredictions.map((c) => (
+                        <div
+                          key={c.accountLabel}
+                          className={`rounded-xl border p-2.5 text-xs ${
+                            c.isAlertActive
+                              ? 'border-amber-300 bg-amber-50/80 dark:border-amber-500/40 dark:bg-amber-500/15'
+                              : 'border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-900 dark:text-slate-50">
+                              {c.accountLabel}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                c.isAlertActive
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {c.weekdaysLeft === 0
+                                ? 'Due Today'
+                                : `${c.weekdaysLeft} weekday${c.weekdaysLeft === 1 ? '' : 's'} left`}
+                            </span>
+                          </div>
+                          <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                            <CalendarClock className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            Predicted Due: <strong className="font-mono-num">{c.predictedNextDueDate}</strong>
+                          </p>
+                          <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            Alert starts: <span className="font-mono-num">{c.notifyDate}</span>
+                            {c.statementBalance > 0 && ` • Bal ${formatCAD(c.statementBalance)}`}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Light/Dark Theme Toggle */}

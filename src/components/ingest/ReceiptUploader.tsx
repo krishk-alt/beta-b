@@ -130,17 +130,66 @@ export function ReceiptUploader({
 
   async function handleStatementFile(file: File | undefined) {
     if (!file) return;
+    const ext = file.name.toLowerCase();
+    if (!ext.endsWith('.pdf') && !ext.endsWith('.csv') && !ext.endsWith('.txt')) {
+      setStatusMessage(
+        `Rejected "${file.name}": Only bank or credit card statements (.pdf, .csv) are accepted.`
+      );
+      return;
+    }
+
     const buf = await file.arrayBuffer();
     const hash = await computeSha256Hex(buf);
-    const memberId = activeMemberId === 'all' ? 'mem-alex' : activeMemberId;
+    const memberId = activeMemberId === 'all' ? 'mem-admin' : activeMemberId;
 
     if (desktopApi) {
       const base64Data = arrayBufferToBase64(buf);
+
+      if (llmStatus?.mode === 'local' && llmStatus.available) {
+        setStatusMessage(`Validating & parsing "${file.name}" locally with ${llmStatus.model}...`);
+        try {
+          const parsed = await desktopApi.parseStatementWithLlm({
+            fileName: file.name,
+            base64Data,
+            mimeType: file.type || 'application/pdf',
+            memberId,
+            accountLabel: file.name,
+          });
+
+          const vaultRes = await desktopApi.saveDocument({
+            fileName: file.name,
+            docType:
+              ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
+            fileHash: hash,
+            base64Data,
+            uploadedBy: memberId,
+          });
+
+          onDesktopStateUpdate?.(parsed.state);
+          const ownerNote = parsed.ownerNameMatched
+            ? `assigned to ${parsed.ownerNameMatched}`
+            : 'marked Joint / Shared';
+          const loanNote =
+            parsed.loansCount > 0 ? ` • ${parsed.loansCount} cash advance/promo APR loan(s) flagged` : '';
+          const incomeNote =
+            parsed.monthlyIncomeDetected != null
+              ? ` • Monthly income updated to $${parsed.monthlyIncomeDetected.toLocaleString()}/mo`
+              : '';
+          setStatusMessage(
+            `Parsed ${parsed.transactions.length} CAD transactions into "${parsed.account.accountName}" (${ownerNote})${incomeNote}${loanNote}${
+              vaultRes.purged ? ' — raw file auto-purged.' : ' & saved to encrypted vault.'
+            }`
+          );
+          return;
+        } catch (err) {
+          setStatusMessage(err instanceof Error ? err.message : String(err));
+          return;
+        }
+      }
+
       const vaultRes = await desktopApi.saveDocument({
         fileName: file.name,
-        docType: file.name.toLowerCase().includes('visa') || file.name.toLowerCase().includes('card')
-          ? 'cc_statement'
-          : 'bank_statement',
+        docType: ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
         fileHash: hash,
         base64Data,
         uploadedBy: memberId,
@@ -151,31 +200,6 @@ export function ReceiptUploader({
           `Duplicate blocked: "${file.name}" (SHA-256 ${hash.slice(0, 8)}…) was already ingested.`
         );
         return;
-      }
-
-      if (llmStatus?.mode === 'local' && llmStatus.available) {
-        setStatusMessage(`Extracting & parsing "${file.name}" locally with ${llmStatus.model}...`);
-        try {
-          const parsed = await desktopApi.parseStatementWithLlm({
-            fileName: file.name,
-            base64Data,
-            mimeType: file.type || 'application/pdf',
-            memberId,
-            accountLabel: file.name,
-          });
-          onDesktopStateUpdate?.(parsed.state);
-          setStatusMessage(
-            `Local LLM (${llmStatus.model}) extracted ${parsed.transactions.length} CAD transactions into encrypted SQLite${
-              vaultRes.purged ? ' (raw file auto-purged).' : ' & encrypted vault.'
-            }`
-          );
-          return;
-        } catch (err) {
-          setStatusMessage(
-            `Saved to encrypted vault, but local LLM parse failed: ${err instanceof Error ? err.message : String(err)}`
-          );
-          return;
-        }
       }
 
       setStatusMessage(

@@ -1,7 +1,52 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractText } from 'unpdf';
-import type { BudgetItem, CategoryType, Transaction, TxType } from '../src/types';
+import type {
+  BudgetItem,
+  CategoryType,
+  FinancialAccount,
+  HouseholdMember,
+  LoanType,
+  MerchantRule,
+  Transaction,
+  TxType,
+} from '../src/types';
+
+export interface ExpenseCutSuggestion {
+  id: string;
+  title: string;
+  category: string;
+  monthlySavings: number;
+  fiveYearImpact: number;
+  reason: string;
+}
+
+export interface DetectedLoan {
+  loanType: LoanType;
+  principalAmount: number;
+  promoApr: number;
+  regularApr: number;
+  promoEndDate: string | null;
+  notes: string;
+}
+
+export interface ParsedStatementResult {
+  transactions: Transaction[];
+  loans: DetectedLoan[];
+  estimatedMonthlyIncome: number | null;
+  accountInfo: {
+    accountName: string;
+    institution: string;
+    last4: string;
+    bucketType: FinancialAccount['bucketType'];
+    ownerMemberId: string | null;
+    ownerNameMatched: string | null;
+    endingBalance: number | null;
+    dueDate: string | null;
+    statementDate: string | null;
+    minimumPayment: number;
+  };
+}
 
 export type LlmMode = 'local' | 'cloud';
 
@@ -35,7 +80,88 @@ const VALID_CATEGORIES = new Set<CategoryType>([
   'Income',
   'Internal Transfer',
   'Savings Contribution',
+  'Uncategorized',
 ]);
+
+const CANADIAN_MERCHANT_RULES: Array<{
+  keywords: string[];
+  category: CategoryType;
+  txType: TxType;
+}> = [
+  {
+    keywords: [
+      'COSTCO', 'LOBLAWS', 'NO FRILLS', 'NOFRILLS', 'METRO ', 'SOBEYS', 'FRESHCO',
+      'FARM BOY', 'FOOD BASICS', 'FORTINOS', 'ZEHRS', 'SUPERSTORE', 'T&T', 'LONGO',
+    ],
+    category: 'Groceries',
+    txType: 'expense',
+  },
+  {
+    keywords: [
+      'TIM HORTONS', 'STARBUCKS', 'MCDONALD', 'WENDY', 'BURGER KING', 'A&W', 'SUBWAY',
+      'SWISS CHALET', 'UBER EATS', 'UBEREATS', 'SKIPTHEDISHES', 'SKIP THE DISHES',
+      'DOORDASH', 'PIZZA', 'RESTAURANT', 'BISTRO', 'CAFE', 'SUSHI', 'SHAWARMA',
+    ],
+    category: 'Dining',
+    txType: 'expense',
+  },
+  {
+    keywords: [
+      'SHELL', 'ESSO', 'PETRO-CANADA', 'PETROCAN', 'ULTRAMAR', 'PRESTO', 'TTC',
+      'GO TRANSIT', 'METROLINX', '407 ETR', 'UBER ', 'LYFT', 'GREEN P', 'IMPARK', 'CAA ',
+    ],
+    category: 'Auto & Transit',
+    txType: 'expense',
+  },
+  {
+    keywords: [
+      'HYDRO ONE', 'TORONTO HYDRO', 'BC HYDRO', 'HYDRO-QUEBEC', 'ENBRIDGE', 'FORTIS',
+      'ROGERS', 'BELL ', 'TELUS', 'FIDO', 'KOODO', 'VIRGIN PLUS', 'FREEDOM MOBILE', 'TEKSAVVY',
+    ],
+    category: 'Utilities',
+    txType: 'expense',
+  },
+  {
+    keywords: [
+      'SHOPPERS DRUG', 'REXALL', 'PHARMAPRIX', 'JEAN COUTU', 'DENTAL', 'DENTIST',
+      'OPTOMETRIST', 'PHYSIO', 'PHARMACY', 'CLINIC',
+    ],
+    category: 'Healthcare',
+    txType: 'expense',
+  },
+  {
+    keywords: ['MORTGAGE', 'RENT ', 'PROPERTY TAX', 'CONDO FEE', 'STRATA'],
+    category: 'Housing',
+    txType: 'expense',
+  },
+  {
+    keywords: ['DAYCARE', 'MONTESSORI', 'KUMON', 'TUITION', 'SCHOOL', 'SCHOLASTIC'],
+    category: 'Kids & School',
+    txType: 'expense',
+  },
+  {
+    keywords: [
+      'PAYMENT - THANK YOU', 'PAYMENT THANK YOU', 'PAIEMENT', 'CC PAYMENT', 'CREDIT CARD PAYMENT',
+    ],
+    category: 'Internal Transfer',
+    txType: 'transfer',
+  },
+  {
+    keywords: [
+      'PAYROLL', 'SALARY', 'DIRECT DEPOSIT', 'CANADA CHILD BENEFIT', 'GST/HST CREDIT',
+    ],
+    category: 'Income',
+    txType: 'income',
+  },
+  {
+    keywords: [
+      'AMAZON', 'BEST BUY', 'APPLE.COM', 'APPLE STORE', 'CANADIAN TIRE', 'HOME DEPOT',
+      'IKEA', 'WINNERS', 'MARSHALLS', 'DOLLARAMA', 'STAPLES',
+    ],
+    category: 'Shopping & Tech',
+    txType: 'expense',
+  },
+];
 
 export class LocalLlmService {
   private readonly configPath: string;
@@ -170,18 +296,72 @@ export class LocalLlmService {
     fileName: string,
     base64Data: string,
     mimeType: string,
-    memberId: string,
-    accountLabel?: string
-  ): Promise<Transaction[]> {
+    members: HouseholdMember[],
+    fallbackMemberId: string,
+    accountLabel?: string,
+    learnedRules: MerchantRule[] = []
+  ): Promise<ParsedStatementResult> {
     const fullText = await this.extractTextFromFile(fileName, base64Data, mimeType);
-    return this.parseStatementText(fullText, memberId, accountLabel ?? fileName);
+    return this.parseStatementText(
+      fullText,
+      members,
+      fallbackMemberId,
+      accountLabel ?? fileName,
+      learnedRules
+    );
+  }
+
+  private classifyMerchant(
+    merchantRaw: string,
+    merchantClean: string,
+    llmCategory: CategoryType | undefined,
+    llmTxType: TxType | undefined,
+    learnedRules: MerchantRule[]
+  ): { category: CategoryType; txType: TxType } {
+    const haystack = `${merchantRaw} ${merchantClean}`.toUpperCase();
+
+    // Tier 1: User's learned merchant rules
+    for (const rule of learnedRules) {
+      if (rule.merchantPattern && haystack.includes(rule.merchantPattern.toUpperCase())) {
+        return { category: rule.category, txType: rule.txType };
+      }
+    }
+
+    // Tier 2: Deterministic Canadian merchant rules
+    for (const rule of CANADIAN_MERCHANT_RULES) {
+      if (rule.keywords.some((kw) => haystack.includes(kw))) {
+        return { category: rule.category, txType: rule.txType };
+      }
+    }
+
+    // Tier 3: LLM classification, or 'Uncategorized' when unsure (never dump into Shopping & Tech)
+    if (llmCategory && VALID_CATEGORIES.has(llmCategory)) {
+      return { category: llmCategory, txType: llmTxType ?? 'expense' };
+    }
+    return { category: 'Uncategorized', txType: llmTxType ?? 'expense' };
+  }
+
+  private matchMemberByName(ownerName: string | undefined, members: HouseholdMember[]): HouseholdMember | null {
+    if (!ownerName) return null;
+    const target = ownerName.trim().toLowerCase();
+    if (!target) return null;
+    for (const m of members) {
+      const mName = m.displayName.trim().toLowerCase();
+      if (!mName) continue;
+      if (target === mName || target.includes(mName) || mName.includes(target)) {
+        return m;
+      }
+    }
+    return null;
   }
 
   public async parseStatementText(
     rawText: string,
-    memberId: string,
-    accountLabel = 'Uploaded Statement'
-  ): Promise<Transaction[]> {
+    members: HouseholdMember[],
+    fallbackMemberId: string,
+    accountLabel = 'Uploaded Statement',
+    learnedRules: MerchantRule[] = []
+  ): Promise<ParsedStatementResult> {
     // Split on line boundaries (~3,500 chars/chunk) so transactions aren't cut mid-line
     // and each 14B inference completes well within timeout.
     const chunkSize = 3500;
@@ -192,24 +372,110 @@ export class LocalLlmService {
       if (current.length + line.length + 1 > chunkSize && current.length > 0) {
         chunks.push(current);
         current = '';
-        if (chunks.length >= 20) break;
+        if (chunks.length >= 100) break;
       }
       current += (current ? '\n' : '') + line;
     }
-    if (current && chunks.length < 20) {
+    if (current && chunks.length < 100) {
       chunks.push(current);
     }
 
     const allTxs: Transaction[] = [];
+    const allLoans: DetectedLoan[] = [];
     const today = new Date().toISOString().slice(0, 10);
+    const validBuckets = new Set<FinancialAccount['bucketType']>([
+      'TFSA',
+      'RRSP',
+      'RESP',
+      'Investments',
+      'Checking',
+      'Savings',
+      'Credit Card',
+    ]);
+    const validLoanTypes = new Set<LoanType>([
+      'cash_advance',
+      'promo_apr_balance',
+      'balance_transfer',
+    ]);
+
+    let llmEstimatedMonthlyIncome: number | null = null;
+    let accountInfo: ParsedStatementResult['accountInfo'] = {
+      accountName: accountLabel,
+      institution: 'Bank',
+      last4: '',
+      bucketType: 'Checking',
+      ownerMemberId: null,
+      ownerNameMatched: null,
+      endingBalance: null,
+      dueDate: null,
+      statementDate: null,
+      minimumPayment: 0,
+    };
 
     for (let c = 0; c < chunks.length; c++) {
-      const prompt = `You are BETA-B's Canadian financial parser. Extract transactions from this bank/credit card statement into JSON.
-Return an object: { "transactions": [ { "tx_date": "YYYY-MM-DD", "merchant_raw": "string", "merchant_clean": "string", "tx_type": "income|expense|transfer|savings_contribution", "category": "Groceries|Kids & School|Utilities|Housing|Dining|Auto & Transit|Healthcare|Shopping & Tech|Income|Internal Transfer|Savings Contribution", "amount": number, "tax_amount": number } ] }.
+      const isFirst = c === 0;
+      const hasLoanKeywords = /apr|promo|advance|balance transfer|interest rate|cash adv/i.test(
+        chunks[c]
+      );
+      const loanInstruction =
+        isFirst || hasLoanKeywords
+          ? `Also inspect for any credit card cash advances, promotional APR balances, or balance transfers. If found, include them in "loans": [ { "loan_type": "cash_advance|promo_apr_balance|balance_transfer", "principal_amount": number, "promo_apr": number, "regular_apr": number, "promo_end_date": "YYYY-MM-DD" or null, "notes": "string" } ].`
+          : '';
+
+      const prompt = isFirst
+        ? `You are BETA-B's Canadian financial statement validator and parser.
+First, determine if this document is a genuine bank, credit card, investment, or registered account (TFSA/RRSP/RESP) statement. If it is NOT a financial statement (e.g. a resume, article, manual, random text, or unrelated document), set "is_statement": false and explain why in "rejection_reason".
+If it IS a statement, also extract "account_info" (account_name, institution, last4, bucket_type from ["TFSA","RRSP","RESP","Investments","Checking","Savings","Credit Card"], owner_name as printed on the statement, ending_balance as number or null, estimated_monthly_income as number or null based on payroll/salary/direct-deposit inflows, due_date as "YYYY-MM-DD" or null if credit card payment due date is shown, statement_date as "YYYY-MM-DD" or null, minimum_payment as number or 0), "transactions", and any "loans" (cash advances / promo APR balances with APRs and promo end dates).
+Be sure to classify all payroll, salary, direct deposits, government benefits, and interest/dividend credits as tx_type="income" and category="Income".
+Category guide:
+- Groceries: supermarkets, Costco, Loblaws, No Frills, Metro, Sobeys, FreshCo
+- Dining: restaurants, coffee shops (Tim Hortons, Starbucks), Uber Eats, DoorDash
+- Auto & Transit: gas stations (Shell, Esso, Petro-Canada), Presto, transit, parking, 407 ETR
+- Utilities: hydro, gas, water, internet, cell phone (Rogers, Bell, Telus, Hydro One, Enbridge)
+- Housing: rent, mortgage, property tax, condo fees
+- Kids & School: daycare, tuition, school fees, kids activities
+- Healthcare: pharmacies (Shoppers Drug Mart, Rexall), dental, clinic, optical
+- Shopping & Tech: retail stores, Amazon, electronics, hardware, clothing
+- Internal Transfer: credit card bill payments ("Payment - Thank You"), transfers between own accounts
+- Uncategorized: USE THIS whenever you are unsure what the merchant is! Do NOT guess "Shopping & Tech" if unsure.
+${loanInstruction}
+Return JSON:
+{
+  "is_statement": boolean,
+  "rejection_reason": "string",
+  "account_info": { "account_name": "string", "institution": "string", "last4": "string", "bucket_type": "Checking", "owner_name": "string", "ending_balance": number | null, "estimated_monthly_income": number | null, "due_date": "YYYY-MM-DD" | null, "statement_date": "YYYY-MM-DD" | null, "minimum_payment": number },
+  "loans": [ { "loan_type": "cash_advance|promo_apr_balance|balance_transfer", "principal_amount": number, "promo_apr": number, "regular_apr": number, "promo_end_date": "YYYY-MM-DD" | null, "notes": "string" } ],
+  "transactions": [ { "tx_date": "YYYY-MM-DD", "merchant_raw": "string", "merchant_clean": "string", "tx_type": "income|expense|transfer|savings_contribution", "category": "Groceries|Kids & School|Utilities|Housing|Dining|Auto & Transit|Healthcare|Shopping & Tech|Income|Internal Transfer|Savings Contribution|Uncategorized", "amount": number, "tax_amount": number } ]
+}
 Classify credit card bill payments or internal transfers as tx_type="transfer" and category="Internal Transfer". Use positive numbers for amount.
+Document text (part 1/${chunks.length}):\n${chunks[c]}`
+        : `Extract transactions${hasLoanKeywords ? ' and any cash advances / promo APR loans' : ''} from this Canadian statement continuation into JSON:
+{ ${hasLoanKeywords ? '"loans": [ { "loan_type": "cash_advance|promo_apr_balance|balance_transfer", "principal_amount": number, "promo_apr": number, "regular_apr": number, "promo_end_date": "YYYY-MM-DD" | null, "notes": "string" } ], ' : ''}"transactions": [ { "tx_date": "YYYY-MM-DD", "merchant_raw": "string", "merchant_clean": "string", "tx_type": "income|expense|transfer|savings_contribution", "category": "Groceries|Kids & School|Utilities|Housing|Dining|Auto & Transit|Healthcare|Shopping & Tech|Income|Internal Transfer|Savings Contribution", "amount": number, "tax_amount": number } ] }.
 Statement text (part ${c + 1}/${chunks.length}):\n${chunks[c]}`;
 
       const parsed = await this.chatJson<{
+        is_statement?: boolean;
+        rejection_reason?: string;
+        account_info?: {
+          account_name?: string;
+          institution?: string;
+          last4?: string;
+          bucket_type?: FinancialAccount['bucketType'];
+          owner_name?: string;
+          ending_balance?: number | null;
+          estimated_monthly_income?: number | null;
+          due_date?: string | null;
+          statement_date?: string | null;
+          minimum_payment?: number;
+        };
+        loans?: Array<{
+          loan_type?: LoanType;
+          principal_amount?: number;
+          promo_apr?: number;
+          regular_apr?: number;
+          promo_end_date?: string | null;
+          notes?: string;
+        }>;
         transactions?: Array<{
           tx_date?: string;
           merchant_raw?: string;
@@ -221,19 +487,71 @@ Statement text (part ${c + 1}/${chunks.length}):\n${chunks[c]}`;
         }>;
       }>(prompt);
 
+      if (isFirst) {
+        if (parsed.is_statement === false) {
+          throw new Error(
+            `Rejected: ${parsed.rejection_reason || 'This file does not appear to be a financial statement.'}`
+          );
+        }
+        const info = parsed.account_info;
+        const matchedMember = this.matchMemberByName(info?.owner_name, members);
+        const bucket =
+          info?.bucket_type && validBuckets.has(info.bucket_type) ? info.bucket_type : 'Checking';
+        const last4 = (info?.last4 ?? '').replace(/\D/g, '').slice(-4);
+        const inst = info?.institution?.trim() || 'Bank';
+        const accName = info?.account_name?.trim() || `${inst} ${bucket}${last4 ? ` ••${last4}` : ''}`;
+
+        accountInfo = {
+          accountName: accName,
+          institution: inst,
+          last4,
+          bucketType: bucket,
+          ownerMemberId: matchedMember ? matchedMember.id : null,
+          ownerNameMatched: matchedMember ? matchedMember.displayName : null,
+          endingBalance:
+            info?.ending_balance != null && !Number.isNaN(Number(info.ending_balance))
+              ? Number(info.ending_balance)
+              : null,
+          dueDate:
+            info?.due_date && /^\d{4}-\d{2}-\d{2}$/.test(info.due_date) ? info.due_date : null,
+          statementDate:
+            info?.statement_date && /^\d{4}-\d{2}-\d{2}$/.test(info.statement_date)
+              ? info.statement_date
+              : null,
+          minimumPayment: Math.abs(Number(info?.minimum_payment ?? 0)),
+        };
+        llmEstimatedMonthlyIncome =
+          info?.estimated_monthly_income != null && Number(info.estimated_monthly_income) > 0
+            ? Number(info.estimated_monthly_income)
+            : null;
+      }
+
+      const assignedMemberId = accountInfo.ownerMemberId ?? fallbackMemberId;
+      const formattedAccountLabel = accountInfo.last4
+        ? `${accountInfo.institution} ••${accountInfo.last4}`
+        : accountInfo.accountName;
+
       for (const [idx, t] of (parsed.transactions ?? []).entries()) {
-        const cat = t.category && VALID_CATEGORIES.has(t.category) ? t.category : 'Shopping & Tech';
+        const mRaw = t.merchant_raw ?? t.merchant_clean ?? 'Statement Entry';
+        const mClean = t.merchant_clean ?? 'Statement Entry';
+        const classified = this.classifyMerchant(
+          mRaw,
+          mClean,
+          t.category,
+          t.tx_type,
+          learnedRules
+        );
         allTxs.push({
           id: `tx-llm-${Date.now()}-${c}-${idx}`,
           householdId: 'hh-local-001',
-          memberId,
+          memberId: assignedMemberId,
           accountId: 'acc-chk-joint',
-          accountLabel,
+          accountLabel: formattedAccountLabel,
           visibility: 'household',
-          txType: t.tx_type ?? 'expense',
-          merchantRaw: t.merchant_raw ?? t.merchant_clean ?? 'Statement Entry',
-          merchantClean: t.merchant_clean ?? 'Statement Entry',
-          category: cat,
+          txType: classified.txType,
+          merchantRaw: mRaw,
+          merchantClean: mClean,
+          category: classified.category,
           savingsBucket: null,
           amount: Math.abs(Number(t.amount ?? 0)),
           taxAmount: Math.abs(Number(t.tax_amount ?? 0)),
@@ -246,9 +564,47 @@ Statement text (part ${c + 1}/${chunks.length}):\n${chunks[c]}`;
           needsDuplicateReview: false,
         });
       }
+
+      for (const l of parsed.loans ?? []) {
+        const principal = Math.abs(Number(l.principal_amount ?? 0));
+        if (principal <= 0) continue;
+        const loanType = l.loan_type && validLoanTypes.has(l.loan_type) ? l.loan_type : 'cash_advance';
+        allLoans.push({
+          loanType,
+          principalAmount: principal,
+          promoApr: Number(l.promo_apr ?? 0),
+          regularApr: Number(l.regular_apr ?? 20.99),
+          promoEndDate:
+            l.promo_end_date && /^\d{4}-\d{2}-\d{2}$/.test(l.promo_end_date)
+              ? l.promo_end_date
+              : null,
+          notes: l.notes?.trim() || 'Detected on uploaded statement',
+        });
+      }
     }
 
-    return allTxs;
+    if (allTxs.length === 0 && allLoans.length === 0) {
+      throw new Error('Rejected: No valid financial transactions were found in this file.');
+    }
+
+    // Compute average monthly income from extracted income transactions if present
+    const incomeByMonth = new Map<string, number>();
+    for (const tx of allTxs) {
+      if (tx.txType === 'income' && tx.amount > 0) {
+        const ym = tx.txDate.slice(0, 7);
+        incomeByMonth.set(ym, (incomeByMonth.get(ym) ?? 0) + tx.amount);
+      }
+    }
+    const avgTxMonthlyIncome =
+      incomeByMonth.size > 0
+        ? Math.round(
+            Array.from(incomeByMonth.values()).reduce((s, v) => s + v, 0) / incomeByMonth.size
+          )
+        : null;
+
+    const estimatedMonthlyIncome = avgTxMonthlyIncome ?? llmEstimatedMonthlyIncome;
+
+    return { transactions: allTxs, loans: allLoans, estimatedMonthlyIncome, accountInfo };
   }
 
   public async parseReceiptImage(
@@ -323,5 +679,62 @@ Return JSON: { "budgets": [ { "id": "string", "monthlyLimit": number } ], "summa
         result.summary ??
         `Local LLM (${this.config.model}) generated CAD budget caps from your household spending.`,
     };
+  }
+
+  public async generateExpenseCutSuggestions(
+    transactions: Transaction[],
+    budgets: BudgetItem[],
+    monthlyIncome: number
+  ): Promise<ExpenseCutSuggestion[]> {
+    const expenses = transactions.filter((t) => t.txType === 'expense');
+    const byCategory = new Map<string, number>();
+    const byMerchant = new Map<string, number>();
+
+    for (const tx of expenses) {
+      byCategory.set(tx.category, (byCategory.get(tx.category) ?? 0) + tx.amount);
+      byMerchant.set(tx.merchantClean, (byMerchant.get(tx.merchantClean) ?? 0) + tx.amount);
+    }
+
+    const topMerchants = Array.from(byMerchant.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([merchant, total]) => ({ merchant, total: Math.round(total * 100) / 100 }));
+
+    const categoryTotals = Array.from(byCategory.entries()).map(([category, total]) => ({
+      category,
+      total: Math.round(total * 100) / 100,
+    }));
+
+    const prompt = `You are BETA-B's Canadian personal finance coach.
+Household monthly income: $${monthlyIncome} CAD.
+Expense totals by category: ${JSON.stringify(categoryTotals)}
+Top merchants: ${JSON.stringify(topMerchants)}
+Current monthly budget caps: ${JSON.stringify(budgets.map((b) => ({ category: b.category, limit: b.monthlyLimit })))}
+
+Suggest 3 to 5 concrete, realistic ways to cut down on expenses based on this income and spending data.
+Return JSON: { "suggestions": [ { "title": "string", "category": "string", "monthlySavings": number, "reason": "string" } ] }.`;
+
+    const result = await this.chatJson<{
+      suggestions?: Array<{
+        title?: string;
+        category?: string;
+        monthlySavings?: number;
+        reason?: string;
+      }>;
+    }>(prompt);
+
+    return (result.suggestions ?? [])
+      .filter((s) => s.title && Number(s.monthlySavings) > 0)
+      .map((s, idx) => {
+        const monthly = Math.round(Number(s.monthlySavings));
+        return {
+          id: `cut-${Date.now()}-${idx}`,
+          title: String(s.title),
+          category: String(s.category || 'Dining'),
+          monthlySavings: monthly,
+          fiveYearImpact: monthly * 60,
+          reason: String(s.reason || 'Based on your recent spending patterns.'),
+        };
+      });
   }
 }

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { LockScreen } from './components/auth/LockScreen';
 import { CashFlowChart } from './components/dashboard/CashFlowChart';
+import { LoanRepaymentCard } from './components/dashboard/LoanRepaymentCard';
 import { SavingsBuckets } from './components/dashboard/SavingsBuckets';
 import { HouseholdRoster } from './components/family/HouseholdRoster';
+import { ExpenseCutsCard } from './components/forecast/ExpenseCutsCard';
 import { ProjectionSim } from './components/forecast/ProjectionSim';
 import { GmailSyncCard } from './components/ingest/GmailSyncCard';
 import { ReceiptUploader } from './components/ingest/ReceiptUploader';
@@ -20,6 +22,7 @@ import {
   DEMO_TRANSACTIONS,
 } from './lib/demoData';
 import { desktopApi, type BackupStatus, type LlmStatus, type LocalDbState } from './lib/desktopBridge';
+import { predictCreditCardDueDates } from './lib/dueDatePredictor';
 import { runEphemeralGmailScan, type GmailScanProgress } from './lib/gmailEphemeral';
 import { startReceiptInboxListener } from './lib/inboxListener';
 import { syncNativeStatusBar } from './lib/statusBarTheme';
@@ -28,10 +31,14 @@ import { changeWebPassword, getWebAuthMeta, setupWebAdmin, verifyWebAdmin } from
 import type {
   AppTab,
   BudgetItem,
+  CategoryType,
+  CreditCardDueDate,
   FinancialAccount,
   HouseholdMember,
   HouseholdSettings,
+  LoanItem,
   MemberRole,
+  MerchantRule,
   Transaction,
 } from './types';
 
@@ -75,6 +82,9 @@ export function App() {
   const [budgets, setBudgets] = useState<BudgetItem[]>(
     isLocalOrConfigured ? STARTER_BUDGETS : DEMO_BUDGETS
   );
+  const [loans, setLoans] = useState<LoanItem[]>([]);
+  const [cardDueDates, setCardDueDates] = useState<CreditCardDueDate[]>([]);
+  const [merchantRules, setMerchantRules] = useState<MerchantRule[]>([]);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
@@ -105,6 +115,9 @@ export function App() {
     setAccounts(state.accounts);
     setTransactions(state.transactions);
     setBudgets(state.budgets);
+    setLoans(state.loans ?? []);
+    setCardDueDates(state.cardDueDates ?? []);
+    setMerchantRules(state.merchantRules ?? []);
   }
 
   useEffect(() => {
@@ -208,6 +221,21 @@ export function App() {
     if (selectedMemberId === 'all') return transactions;
     return transactions.filter((t) => t.memberId === selectedMemberId);
   }, [transactions, selectedMemberId]);
+
+  const scopedLoans = useMemo(() => {
+    if (selectedMemberId === 'all') return loans;
+    return loans.filter((l) => l.memberId === selectedMemberId || l.memberId === null);
+  }, [loans, selectedMemberId]);
+
+  const cardPredictions = useMemo(
+    () => predictCreditCardDueDates(cardDueDates),
+    [cardDueDates]
+  );
+
+  const uniqueMerchants = useMemo(
+    () => Array.from(new Set(transactions.map((t) => t.merchantClean).filter(Boolean))).sort(),
+    [transactions]
+  );
 
   const liveCashFlow12M = useMemo(() => {
     if (!isLocalOrConfigured) return DEMO_CASHFLOW_12M;
@@ -376,6 +404,29 @@ export function App() {
     }
   }
 
+  async function handleUpdateHouseholdName(name: string) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.updateHouseholdName(name));
+      await refreshBackupStatus();
+    } else {
+      setHousehold((prev) => ({ ...prev, name }));
+    }
+  }
+
+  async function handleUpdateMember(
+    id: string,
+    updates: { displayName?: string; role?: MemberRole; monthlyIncome?: number }
+  ) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.updateMember(id, updates));
+      await refreshBackupStatus();
+    } else {
+      setMembers((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, ...updates } : m))
+      );
+    }
+  }
+
   async function handleRemoveAccount(id: string) {
     if (desktopApi) {
       const next = await desktopApi.removeAccount(id);
@@ -383,6 +434,110 @@ export function App() {
       await refreshBackupStatus();
     } else {
       setAccounts((prev) => prev.filter((a) => a.id !== id));
+    }
+  }
+
+  async function handleRecordLoanPayment(loanId: string, paymentAmount: number) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.recordLoanPayment(loanId, paymentAmount));
+      await refreshBackupStatus();
+    } else {
+      setLoans((prev) =>
+        prev.map((l) => {
+          if (l.id !== loanId) return l;
+          const amountPaid = l.amountPaid + paymentAmount;
+          const remainingBalance = Math.max(0, l.principalAmount - amountPaid);
+          return {
+            ...l,
+            amountPaid,
+            remainingBalance,
+            status: remainingBalance <= 0.01 ? 'paid_off' : 'active',
+          };
+        })
+      );
+    }
+  }
+
+  async function handleUpdateLoan(
+    loanId: string,
+    updates: { amountPaid?: number; promoApr?: number; regularApr?: number; promoEndDate?: string | null }
+  ) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.updateLoan(loanId, updates));
+      await refreshBackupStatus();
+    } else {
+      setLoans((prev) =>
+        prev.map((l) => {
+          if (l.id !== loanId) return l;
+          const amountPaid = updates.amountPaid ?? l.amountPaid;
+          const remainingBalance = Math.max(0, l.principalAmount - amountPaid);
+          return {
+            ...l,
+            ...updates,
+            amountPaid,
+            remainingBalance,
+            status: remainingBalance <= 0.01 ? 'paid_off' : 'active',
+          };
+        })
+      );
+    }
+  }
+
+  async function handleRemoveLoan(loanId: string) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.removeLoan(loanId));
+      await refreshBackupStatus();
+    } else {
+      setLoans((prev) => prev.filter((l) => l.id !== loanId));
+    }
+  }
+
+  async function handleUpdateTransactionCategory(txId: string, category: CategoryType) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.updateTransactionCategory(txId, category, true));
+      await refreshBackupStatus();
+    } else {
+      const target = transactions.find((t) => t.id === txId);
+      setTransactions((prev) =>
+        prev.map((t) =>
+          t.id === txId || (target && t.merchantClean === target.merchantClean)
+            ? { ...t, category }
+            : t
+        )
+      );
+    }
+  }
+
+  async function handleUpsertMerchantRule(pattern: string, category: CategoryType) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.upsertMerchantRule(pattern, category, true));
+      await refreshBackupStatus();
+    } else {
+      const upper = pattern.trim().toUpperCase();
+      setMerchantRules((prev) => [
+        ...prev.filter((r) => r.merchantPattern !== upper),
+        {
+          id: `rule-${Date.now()}`,
+          householdId: household.id,
+          merchantPattern: upper,
+          category,
+          txType: 'expense',
+        },
+      ]);
+      setTransactions((prev) =>
+        prev.map((t) =>
+          t.merchantClean.toUpperCase().includes(upper) ? { ...t, category } : t
+        )
+      );
+    }
+  }
+
+  async function handleRemoveMerchantRule(ruleId: string) {
+    if (desktopApi) {
+      applyDesktopState(await desktopApi.removeMerchantRule(ruleId));
+      await refreshBackupStatus();
+    } else {
+      setMerchantRules((prev) => prev.filter((r) => r.id !== ruleId));
     }
   }
 
@@ -476,6 +631,7 @@ export function App() {
         gmailConnected={gmailActive}
         demoMode={!desktopApi && !isSupabaseConfigured}
         onLockApp={() => void handleLockApp()}
+        cardPredictions={cardPredictions}
       />
 
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-5">
@@ -518,11 +674,20 @@ export function App() {
               scopeScale={isLocalOrConfigured ? 1 : scopeScale}
               isDark={isDark}
             />
-            <SavingsBuckets accounts={scopedAccounts} />
+            <SavingsBuckets transactions={scopedTransactions} budgets={budgets} />
+            <LoanRepaymentCard
+              loans={scopedLoans}
+              onRecordPayment={(id, amt) => void handleRecordLoanPayment(id, amt)}
+              onUpdateLoan={(id, u) => void handleUpdateLoan(id, u)}
+              onRemoveLoan={(id) => void handleRemoveLoan(id)}
+            />
             <SmartLedger
               transactions={scopedTransactions}
               members={members}
               onSelectTransaction={setSelectedTx}
+              onUpdateCategory={(txId, category) =>
+                void handleUpdateTransactionCategory(txId, category)
+              }
             />
           </>
         )}
@@ -548,59 +713,88 @@ export function App() {
         )}
 
         {activeTab === 'forecast' && (
-          <ProjectionSim
-            budgets={budgets}
-            onUpdateBudgetLimit={(id, newLimit) => {
-              if (desktopApi) {
-                void desktopApi.updateBudgetLimit(id, newLimit).then((next) => {
+          <>
+            <ProjectionSim
+              budgets={budgets}
+              onUpdateBudgetLimit={(id, newLimit) => {
+                if (desktopApi) {
+                  void desktopApi.updateBudgetLimit(id, newLimit).then((next) => {
+                    applyDesktopState(next);
+                    void refreshBackupStatus();
+                  });
+                } else {
+                  setBudgets((prev) =>
+                    prev.map((b) =>
+                      b.id === id ? { ...b, monthlyLimit: newLimit, isAiGenerated: false } : b
+                    )
+                  );
+                }
+              }}
+              onAutoGenerateBudgets={async () => {
+                if (desktopApi && llmStatus?.mode === 'local' && llmStatus.available) {
+                  const res = await desktopApi.generateBudgetsWithLlm(budgets, totalHouseholdIncome);
+                  applyDesktopState(res.state);
+                  await refreshBackupStatus();
+                  return res.summary;
+                }
+                if (desktopApi) {
+                  const next = await desktopApi.resetAiBudgets();
                   applyDesktopState(next);
-                  void refreshBackupStatus();
-                });
-              } else {
-                setBudgets((prev) =>
-                  prev.map((b) =>
-                    b.id === id ? { ...b, monthlyLimit: newLimit, isAiGenerated: false } : b
-                  )
+                  await refreshBackupStatus();
+                } else {
+                  setBudgets((prev) =>
+                    prev.map((b) => ({
+                      ...b,
+                      monthlyLimit: b.aiRecommendedLimit,
+                      isAiGenerated: true,
+                    }))
+                  );
+                }
+              }}
+              accounts={scopedAccounts}
+              scopeLabel={scopeLabel}
+              isIndividualScope={selectedMemberId !== 'all'}
+              onToggleScopeMode={() =>
+                setSelectedMemberId((cur) => (cur === 'all' ? members[0]?.id ?? 'all' : 'all'))
+              }
+              isDark={isDark}
+              dependentsCount={dependentsCount}
+            />
+            <ExpenseCutsCard
+              transactions={scopedTransactions}
+              budgets={budgets}
+              monthlyIncome={totalHouseholdIncome}
+              llmStatus={llmStatus}
+              onApplyBudgetCut={(category, monthlySavings) => {
+                const target = budgets.find(
+                  (b) => b.category.toLowerCase() === category.toLowerCase()
                 );
-              }
-            }}
-            onAutoGenerateBudgets={async () => {
-              if (desktopApi && llmStatus?.mode === 'local' && llmStatus.available) {
-                const res = await desktopApi.generateBudgetsWithLlm(budgets, totalHouseholdIncome);
-                applyDesktopState(res.state);
-                await refreshBackupStatus();
-                return res.summary;
-              }
-              if (desktopApi) {
-                const next = await desktopApi.resetAiBudgets();
-                applyDesktopState(next);
-                await refreshBackupStatus();
-              } else {
-                setBudgets((prev) =>
-                  prev.map((b) => ({
-                    ...b,
-                    monthlyLimit: b.aiRecommendedLimit,
-                    isAiGenerated: true,
-                  }))
-                );
-              }
-            }}
-            accounts={scopedAccounts}
-            scopeLabel={scopeLabel}
-            isIndividualScope={selectedMemberId !== 'all'}
-            onToggleScopeMode={() =>
-              setSelectedMemberId((cur) => (cur === 'all' ? members[0]?.id ?? 'all' : 'all'))
-            }
-            isDark={isDark}
-            dependentsCount={dependentsCount}
-          />
+                if (!target) return;
+                const nextLimit = Math.max(50, target.monthlyLimit - monthlySavings);
+                if (desktopApi) {
+                  void desktopApi.updateBudgetLimit(target.id, nextLimit).then((next) => {
+                    applyDesktopState(next);
+                    void refreshBackupStatus();
+                  });
+                } else {
+                  setBudgets((prev) =>
+                    prev.map((b) =>
+                      b.id === target.id ? { ...b, monthlyLimit: nextLimit, isAiGenerated: false } : b
+                    )
+                  );
+                }
+              }}
+            />
+          </>
         )}
 
         {activeTab === 'family' && (
           <HouseholdRoster
             household={household}
             members={members}
-            onAddMember={(name, role) => void handleAddMember(name, role)}
+            onUpdateHouseholdName={(name) => void handleUpdateHouseholdName(name)}
+            onAddMember={(name, role, income) => void handleAddMember(name, role, income)}
+            onUpdateMember={(id, updates) => void handleUpdateMember(id, updates)}
             onRemoveMember={(id) => void handleRemoveMember(id)}
             onToggleAutoPurge={() => {
               if (desktopApi) {
@@ -646,9 +840,13 @@ export function App() {
                 ? (cfg) => void desktopApi?.setLlmConfig(cfg).then(setLlmStatus)
                 : undefined
             }
-            accounts={accounts}
-            onAddAccount={(acc) => void handleAddAccount(acc)}
-            onRemoveAccount={(id) => void handleRemoveAccount(id)}
+            onOpenWizard={() => setShowWizard(true)}
+            merchantRules={merchantRules}
+            uniqueMerchants={uniqueMerchants}
+            onUpsertMerchantRule={(pattern, category) =>
+              void handleUpsertMerchantRule(pattern, category)
+            }
+            onRemoveMerchantRule={(id) => void handleRemoveMerchantRule(id)}
           />
         )}
       </main>

@@ -4,7 +4,7 @@ import { AuthStore } from './cryptoVault';
 import { LocalDatabase, type VaultSaveInput } from './db';
 import { GoogleDriveBackupManager } from './gdriveBackup';
 import { LocalLlmService, type LlmConfig } from './localLlm';
-import type { BudgetItem, FinancialAccount, HouseholdMember, Transaction } from '../src/types';
+import type { BudgetItem, CategoryType, FinancialAccount, HouseholdMember, Transaction } from '../src/types';
 
 let mainWindow: BrowserWindow | null = null;
 let db: LocalDatabase;
@@ -111,6 +111,13 @@ app.whenReady().then(() => {
     db.addMember(member);
     return db.getFullState();
   });
+  ipcMain.handle(
+    'betaB:updateMember',
+    (_e, id: string, updates: { displayName?: string; role?: HouseholdMember['role']; monthlyIncome?: number }) => {
+      db.updateMember(id, updates);
+      return db.getFullState();
+    }
+  );
   ipcMain.handle('betaB:removeMember', (_e, id: string) => {
     db.removeMember(id);
     return db.getFullState();
@@ -119,6 +126,24 @@ app.whenReady().then(() => {
     db.addAccount(account);
     return db.getFullState();
   });
+  ipcMain.handle(
+    'betaB:updateAccount',
+    (
+      _e,
+      id: string,
+      updates: {
+        accountName?: string;
+        institution?: string;
+        last4?: string;
+        bucketType?: FinancialAccount['bucketType'];
+        currentBalance?: number;
+        memberId?: string | null;
+      }
+    ) => {
+      db.updateAccount(id, updates);
+      return db.getFullState();
+    }
+  );
   ipcMain.handle('betaB:removeAccount', (_e, id: string) => {
     db.removeAccount(id);
     return db.getFullState();
@@ -137,6 +162,48 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('betaB:setGmailLastSync', (_e, iso: string) => {
     db.setGmailLastSync(iso);
+    return db.getFullState();
+  });
+  ipcMain.handle('betaB:recordLoanPayment', (_e, loanId: string, paymentAmount: number) => {
+    db.recordLoanPayment(loanId, paymentAmount);
+    return db.getFullState();
+  });
+  ipcMain.handle(
+    'betaB:updateLoan',
+    (
+      _e,
+      loanId: string,
+      updates: {
+        amountPaid?: number;
+        promoApr?: number;
+        regularApr?: number;
+        promoEndDate?: string | null;
+      }
+    ) => {
+      db.updateLoan(loanId, updates);
+      return db.getFullState();
+    }
+  );
+  ipcMain.handle(
+    'betaB:updateTransactionCategory',
+    (_e, txId: string, category: CategoryType, learnRule = true) => {
+      db.updateTransactionCategory(txId, category, learnRule);
+      return db.getFullState();
+    }
+  );
+  ipcMain.handle(
+    'betaB:upsertMerchantRule',
+    (_e, pattern: string, category: CategoryType, applyToExisting = true) => {
+      db.upsertMerchantRule(pattern, category, applyToExisting);
+      return db.getFullState();
+    }
+  );
+  ipcMain.handle('betaB:removeMerchantRule', (_e, ruleId: string) => {
+    db.removeMerchantRule(ruleId);
+    return db.getFullState();
+  });
+  ipcMain.handle('betaB:removeLoan', (_e, loanId: string) => {
+    db.removeLoan(loanId);
     return db.getFullState();
   });
   ipcMain.handle('betaB:saveDocument', (_e, input: VaultSaveInput) =>
@@ -171,17 +238,74 @@ app.whenReady().then(() => {
         accountLabel?: string;
       }
     ) => {
-      const txs = await localLlm.parseStatementFile(
+      const fullState = db.getFullState();
+      const parsed = await localLlm.parseStatementFile(
         input.fileName,
         input.base64Data,
         input.mimeType,
+        fullState.members,
         input.memberId,
-        input.accountLabel
+        input.accountLabel,
+        fullState.merchantRules
       );
-      for (const tx of txs) {
+
+      const account = db.upsertAccountFromStatement({
+        accountName: parsed.accountInfo.accountName,
+        institution: parsed.accountInfo.institution,
+        last4: parsed.accountInfo.last4,
+        bucketType: parsed.accountInfo.bucketType,
+        memberId: parsed.accountInfo.ownerMemberId,
+        endingBalance: parsed.accountInfo.endingBalance,
+      });
+
+      for (const tx of parsed.transactions) {
+        tx.accountId = account.id;
         db.addTransaction(tx);
       }
-      return { transactions: txs, state: db.getFullState() };
+
+      const accountLabel = account.last4
+        ? `${account.institution} ••${account.last4}`
+        : account.accountName;
+
+      if (parsed.accountInfo.dueDate) {
+        db.recordCardDueDate({
+          accountId: account.id,
+          accountLabel,
+          statementDate: parsed.accountInfo.statementDate,
+          dueDate: parsed.accountInfo.dueDate,
+          minimumPayment: parsed.accountInfo.minimumPayment,
+          statementBalance: parsed.accountInfo.endingBalance ?? 0,
+        });
+      }
+
+      for (const loan of parsed.loans) {
+        db.upsertLoanFromStatement({
+          memberId: parsed.accountInfo.ownerMemberId,
+          accountId: account.id,
+          accountLabel,
+          loanType: loan.loanType,
+          principalAmount: loan.principalAmount,
+          promoApr: loan.promoApr,
+          regularApr: loan.regularApr,
+          promoEndDate: loan.promoEndDate,
+          notes: loan.notes,
+        });
+      }
+
+      const targetMemberId = parsed.accountInfo.ownerMemberId ?? input.memberId;
+      const updatedMonthlyIncome = db.recalculateMemberMonthlyIncome(
+        targetMemberId,
+        parsed.estimatedMonthlyIncome
+      );
+
+      return {
+        transactions: parsed.transactions,
+        loansCount: parsed.loans.length,
+        monthlyIncomeDetected: updatedMonthlyIncome,
+        account,
+        ownerNameMatched: parsed.accountInfo.ownerNameMatched,
+        state: db.getFullState(),
+      };
     }
   );
   ipcMain.handle(
@@ -204,6 +328,10 @@ app.whenReady().then(() => {
       return { summary: res.summary, state: db.getFullState() };
     }
   );
+  ipcMain.handle('betaB:suggestExpenseCuts', async (_e, monthlyIncome: number) => {
+    const state = db.getFullState();
+    return localLlm.generateExpenseCutSuggestions(state.transactions, state.budgets, monthlyIncome);
+  });
 
   createWindow();
 

@@ -1,4 +1,4 @@
-import { LayoutDashboard, ScanLine, TrendingUp, Users } from 'lucide-react';
+import { LayoutDashboard, ScanLine, Settings, TrendingUp } from 'lucide-react';
 import type { AppTab } from '../../types';
 
 interface MobileBottomNavProps {
@@ -10,8 +10,8 @@ interface MobileBottomNavProps {
 const TABS: Array<{ id: AppTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'scan', label: 'Scan & Sync', icon: ScanLine },
-  { id: 'forecast', label: '1-Yr Forecast', icon: TrendingUp },
-  { id: 'family', label: 'Family', icon: Users },
+  { id: 'forecast', label: '5-Yr Forecast', icon: TrendingUp },
+  { id: 'family', label: 'Settings', icon: Settings },
 ];
 
 export function MobileBottomNav({ activeTab, onSelectTab, reviewCount }: MobileBottomNavProps) {

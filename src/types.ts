@@ -24,7 +24,8 @@ export type CategoryType =
   | 'Shopping & Tech'
   | 'Income'
   | 'Internal Transfer'
-  | 'Savings Contribution';
+  | 'Savings Contribution'
+  | 'Uncategorized';
 
 export type AppTab = 'overview' | 'scan' | 'forecast' | 'family';
 
@@ -104,4 +105,42 @@ export interface HouseholdSettings {
   baseCurrency: 'CAD';
   lastGmailSyncAt: string | null;
   autoPurgeRawStatements: boolean;
+}
+
+export type LoanType = 'cash_advance' | 'promo_apr_balance' | 'balance_transfer';
+
+export interface LoanItem {
+  id: string;
+  householdId: string;
+  memberId: string | null;
+  accountId: string | null;
+  accountLabel: string;
+  loanType: LoanType;
+  principalAmount: number;
+  amountPaid: number;
+  remainingBalance: number;
+  promoApr: number;
+  regularApr: number;
+  promoEndDate: string | null; // YYYY-MM-DD
+  status: 'active' | 'paid_off';
+  notes: string;
+}
+
+export interface CreditCardDueDate {
+  id: string;
+  householdId: string;
+  accountId: string | null;
+  accountLabel: string;
+  statementDate: string | null;
+  dueDate: string; // YYYY-MM-DD
+  minimumPayment: number;
+  statementBalance: number;
+}
+
+export interface MerchantRule {
+  id: string;
+  householdId: string;
+  merchantPattern: string;
+  category: CategoryType;
+  txType: TxType;
 }

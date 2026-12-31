@@ -34,68 +34,35 @@ export function ProjectionSim({
   isIndividualScope,
   onToggleScopeMode,
   isDark,
-  dependentsCount,
 }: ProjectionSimProps) {
   const [monthlyExtraSavings, setMonthlyExtraSavings] = useState(400);
   const [aiBannerMsg, setAiBannerMsg] = useState<string | null>(null);
 
-  const totalBudget = budgets.reduce((s, b) => s + b.monthlyLimit, 0);
+  const totalMonthlyBudget = budgets.reduce((s, b) => s + b.monthlyLimit, 0);
   const totalAiBaseline = budgets.reduce((s, b) => s + b.aiRecommendedLimit, 0);
-  const monthlySavingsDelta = Math.max(0, totalAiBaseline - totalBudget) + monthlyExtraSavings;
+  const monthlySavings = Math.max(0, totalAiBaseline - totalMonthlyBudget) + monthlyExtraSavings;
+  const startingSavings = useMemo(
+    () => accounts.reduce((s, a) => s + a.currentBalance, 0),
+    [accounts]
+  );
 
-  const bucketStarts = useMemo(() => {
-    const sum = (type: FinancialAccount['bucketType']) =>
-      accounts.filter((a) => a.bucketType === type).reduce((s, a) => s + a.currentBalance, 0);
-    return {
-      TFSA: sum('TFSA'),
-      RRSP: sum('RRSP'),
-      RESP: sum('RESP'),
-      Investments: sum('Investments'),
-      Checking: sum('Checking'),
-      Savings: sum('Savings'),
-    };
-  }, [accounts]);
-
-  // 12-month stacked projection across all 6 Canadian wealth buckets
+  // 5-Year (Year 1 - Year 5) projection for Savings and Expenses only
   const projectionData = useMemo(() => {
-    const months = ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12'];
-    const baseMonthlyAlloc = {
-      TFSA: 650 + monthlySavingsDelta * 0.35,
-      RRSP: 700 + monthlySavingsDelta * 0.3,
-      RESP: 350 + monthlySavingsDelta * 0.1,
-      Investments: 300 + monthlySavingsDelta * 0.15,
-      Checking: 120,
-      Savings: 250 + monthlySavingsDelta * 0.1,
-    };
-
-    return months.map((m, idx) => {
-      const n = idx + 1;
-      const respPrincipal = baseMonthlyAlloc.RESP * n;
-      const cesgBonus = Math.min(dependentsCount * 500, respPrincipal * 0.2);
-
+    const years = ['Year 1', 'Year 2', 'Year 3', 'Year 4', 'Year 5'];
+    return years.map((year, idx) => {
+      const y = idx + 1;
+      const annualExpenses = Math.round(totalMonthlyBudget * 12 * Math.pow(1.025, idx));
+      const cumulativeSavings = Math.round(startingSavings + monthlySavings * 12 * y * Math.pow(1.04, idx));
       return {
-        month: m,
-        TFSA: Math.round(bucketStarts.TFSA + baseMonthlyAlloc.TFSA * n * 1.004),
-        RRSP: Math.round(bucketStarts.RRSP + baseMonthlyAlloc.RRSP * n * 1.004),
-        RESP: Math.round(bucketStarts.RESP + respPrincipal + cesgBonus),
-        Investments: Math.round(bucketStarts.Investments + baseMonthlyAlloc.Investments * n * 1.005),
-        Checking: Math.round(bucketStarts.Checking + baseMonthlyAlloc.Checking * n),
-        Savings: Math.round(bucketStarts.Savings + baseMonthlyAlloc.Savings * n * 1.003),
+        year,
+        Savings: cumulativeSavings,
+        Expenses: annualExpenses,
       };
     });
-  }, [bucketStarts, monthlySavingsDelta, dependentsCount]);
+  }, [startingSavings, monthlySavings, totalMonthlyBudget]);
 
-  const endingMonth = projectionData[projectionData.length - 1];
-  const projectedTotal12M =
-    endingMonth.TFSA +
-    endingMonth.RRSP +
-    endingMonth.RESP +
-    endingMonth.Investments +
-    endingMonth.Checking +
-    endingMonth.Savings;
-
-  const cesgEstimate = Math.min(dependentsCount * 500, Math.round((350 + monthlySavingsDelta * 0.1) * 12 * 0.2));
-  const rrspRefundEstimate = Math.round((700 + monthlySavingsDelta * 0.3) * 12 * 0.31);
+  const endingYear5 = projectionData[projectionData.length - 1];
+  const fiveYearTotalExpenses = projectionData.reduce((s, p) => s + p.Expenses, 0);
 
   return (
     <div className="space-y-4">
@@ -105,11 +72,11 @@ export function ProjectionSim({
           <div className="flex items-center gap-2">
             <Sparkles className="h-4.5 w-4.5 text-emerald-600 dark:text-emerald-400" />
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
-              AI Budget & 1-Year Canadian Wealth Simulator
+              AI Budget & 5-Year Savings & Expense Forecast
             </h3>
           </div>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-            Synthesized from 12 months of statements (seasonal utilities & school expenses adjusted, internal transfers excluded).
+            Projects 5 years of cumulative savings and annual expenses from your monthly budgets.
           </p>
         </div>
 
@@ -126,19 +93,19 @@ export function ProjectionSim({
           <button
             type="button"
             onClick={() => {
-              setAiBannerMsg('Generating CAD budgets...');
+              setAiBannerMsg('Generating budgets...');
               void Promise.resolve(onAutoGenerateBudgets()).then((msg) => {
                 setAiBannerMsg(
                   typeof msg === 'string' && msg
                     ? msg
-                    : 'Reset category caps to 12-month seasonal baselines.'
+                    : 'Reset category caps to 12-month baselines.'
                 );
               });
             }}
             className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 dark:bg-emerald-400 dark:text-slate-950 dark:hover:bg-emerald-300"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Auto-Generate Budget from 12-Mo Statements
+            Auto-Generate Budget from Statements
           </button>
         </div>
       </div>
@@ -149,15 +116,15 @@ export function ProjectionSim({
         </p>
       )}
 
-      {/* Interactive Category Sliders + 12-Month Stacked Chart */}
+      {/* Interactive Category Sliders + 5-Year Savings & Expense Chart */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Budget Sliders */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5 dark:border-slate-800 dark:bg-[#111827]">
           <h4 className="font-display text-sm font-bold text-slate-900 dark:text-slate-50">
-            Interactive Category Caps
+            Monthly Expense Caps
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Slide caps down to redirect cash into TFSA, RRSP, and RESP
+            Adjust category budgets to see the 5-year impact on savings and expenses
           </p>
 
           <div className="mt-4 space-y-4">
@@ -169,15 +136,12 @@ export function ProjectionSim({
                   </span>
                   <span className="font-mono-num font-bold text-slate-900 dark:text-slate-50">
                     {formatCAD(b.monthlyLimit)}
-                    <span className="ml-1.5 text-[10px] font-normal text-slate-500 dark:text-slate-400">
-                      (AI: {formatCAD(b.aiRecommendedLimit)})
-                    </span>
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={Math.round(b.aiRecommendedLimit * 0.5)}
-                  max={Math.round(b.aiRecommendedLimit * 1.4)}
+                  min={Math.max(50, Math.round(b.aiRecommendedLimit * 0.5))}
+                  max={Math.max(500, Math.round(b.aiRecommendedLimit * 2))}
                   step={10}
                   value={b.monthlyLimit}
                   onChange={(e) => onUpdateBudgetLimit(b.id, Number(e.target.value))}
@@ -188,51 +152,47 @@ export function ProjectionSim({
 
             <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-indigo-700 dark:text-sky-300">
-                  Extra Monthly Savings Boost
+                <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  Monthly Savings Target
                 </span>
-                <span className="font-mono-num font-bold text-indigo-700 dark:text-sky-300">
+                <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-300">
                   +{formatCAD(monthlyExtraSavings)}/mo
                 </span>
               </div>
               <input
                 type="range"
                 min={0}
-                max={2000}
+                max={3000}
                 step={50}
                 value={monthlyExtraSavings}
                 onChange={(e) => setMonthlyExtraSavings(Number(e.target.value))}
-                className="mt-1.5 h-1.5 w-full cursor-pointer accent-indigo-600 dark:accent-sky-400"
+                className="mt-1.5 h-1.5 w-full cursor-pointer accent-emerald-600 dark:accent-emerald-400"
               />
             </div>
           </div>
         </section>
 
-        {/* Right: 12-Month Stacked Wealth Projection */}
+        {/* Right: 5-Year Savings & Expense Projection */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7 dark:border-slate-800 dark:bg-[#111827]">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                12-Month Projected Ending Wealth • {scopeLabel}
+                5-Year Projected Savings • {scopeLabel}
               </p>
               <div className="mt-1 flex items-baseline gap-2.5">
-                <span className="font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-50">
-                  {formatCAD(projectedTotal12M)}
+                <span className="font-mono-num text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                  {formatCAD(endingYear5.Savings)}
                 </span>
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                  <TrendingUp className="h-3.5 w-3.5" />
-                  1-Yr Horizon
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  <TrendingUp className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Year 5 Ending Savings
                 </span>
               </div>
             </div>
 
-            <div className="flex gap-2 text-[11px]">
-              <div className="rounded-xl bg-sky-50 px-2.5 py-1.5 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300">
-                CESG Grant: <strong className="font-mono-num">+{formatCAD(cesgEstimate)}</strong>
-              </div>
-              <div className="rounded-xl bg-indigo-50 px-2.5 py-1.5 text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-300">
-                RRSP Refund: <strong className="font-mono-num">~{formatCAD(rrspRefundEstimate)}</strong>
-              </div>
+            <div className="rounded-xl bg-indigo-50 px-3 py-1.5 text-[11px] text-indigo-800 dark:bg-sky-500/15 dark:text-sky-300">
+              5-Yr Total Expenses:{' '}
+              <strong className="font-mono-num">{formatCAD(fiveYearTotalExpenses)}</strong>
             </div>
           </div>
 
@@ -245,7 +205,7 @@ export function ProjectionSim({
                   stroke={isDark ? '#1E293B' : '#E2E8F0'}
                 />
                 <XAxis
-                  dataKey="month"
+                  dataKey="year"
                   tick={{ fontSize: 11, fill: isDark ? '#94A3B8' : '#64748B' }}
                   axisLine={false}
                   tickLine={false}
@@ -266,12 +226,18 @@ export function ProjectionSim({
                   formatter={(v: number) => formatCAD(v)}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
-                <Bar dataKey="RRSP" stackId="a" fill="#4F46E5" />
-                <Bar dataKey="TFSA" stackId="a" fill="#059669" />
-                <Bar dataKey="RESP" stackId="a" fill="#0EA5E9" />
-                <Bar dataKey="Investments" stackId="a" fill="#8B5CF6" />
-                <Bar dataKey="Savings" stackId="a" fill="#F59E0B" />
-                <Bar dataKey="Checking" stackId="a" fill="#64748B" radius={[4, 4, 0, 0]} />
+                <Bar
+                  dataKey="Savings"
+                  name="Cumulative Savings"
+                  fill={isDark ? '#34D399' : '#059669'}
+                  radius={[4, 4, 0, 0]}
+                />
+                <Bar
+                  dataKey="Expenses"
+                  name="Annual Expenses"
+                  fill={isDark ? '#38BDF8' : '#4F46E5'}
+                  radius={[4, 4, 0, 0]}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>

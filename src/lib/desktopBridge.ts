@@ -1,8 +1,12 @@
 import type {
   BudgetItem,
+  CategoryType,
+  CreditCardDueDate,
   FinancialAccount,
   HouseholdMember,
   HouseholdSettings,
+  LoanItem,
+  MerchantRule,
   Transaction,
 } from '../types';
 
@@ -12,6 +16,9 @@ export interface LocalDbState {
   accounts: FinancialAccount[];
   transactions: Transaction[];
   budgets: BudgetItem[];
+  loans: LoanItem[];
+  cardDueDates: CreditCardDueDate[];
+  merchantRules: MerchantRule[];
   dbPath: string;
   dbHash: string;
 }
@@ -55,6 +62,15 @@ export interface LlmStatus {
   error?: string;
 }
 
+export interface ExpenseCutSuggestion {
+  id: string;
+  title: string;
+  category: string;
+  monthlySavings: number;
+  fiveYearImpact: number;
+  reason: string;
+}
+
 export interface AuthStatus {
   isConfigured: boolean;
   isUnlocked: boolean;
@@ -78,13 +94,50 @@ export interface BetaBDesktopApi {
   resolveDuplicate: (txId: string, action: 'merge' | 'keep') => Promise<LocalDbState>;
   updateHouseholdName: (name: string) => Promise<LocalDbState>;
   addMember: (member: HouseholdMember) => Promise<LocalDbState>;
+  updateMember: (
+    id: string,
+    updates: { displayName?: string; role?: HouseholdMember['role']; monthlyIncome?: number }
+  ) => Promise<LocalDbState>;
   removeMember: (id: string) => Promise<LocalDbState>;
   addAccount: (account: FinancialAccount) => Promise<LocalDbState>;
+  updateAccount: (
+    id: string,
+    updates: {
+      accountName?: string;
+      institution?: string;
+      last4?: string;
+      bucketType?: FinancialAccount['bucketType'];
+      currentBalance?: number;
+      memberId?: string | null;
+    }
+  ) => Promise<LocalDbState>;
   removeAccount: (id: string) => Promise<LocalDbState>;
   updateBudgetLimit: (id: string, newLimit: number) => Promise<LocalDbState>;
   resetAiBudgets: () => Promise<LocalDbState>;
   toggleAutoPurge: () => Promise<LocalDbState>;
   setGmailLastSync: (iso: string) => Promise<LocalDbState>;
+  recordLoanPayment: (loanId: string, paymentAmount: number) => Promise<LocalDbState>;
+  updateLoan: (
+    loanId: string,
+    updates: {
+      amountPaid?: number;
+      promoApr?: number;
+      regularApr?: number;
+      promoEndDate?: string | null;
+    }
+  ) => Promise<LocalDbState>;
+  removeLoan: (loanId: string) => Promise<LocalDbState>;
+  updateTransactionCategory: (
+    txId: string,
+    category: CategoryType,
+    learnRule?: boolean
+  ) => Promise<LocalDbState>;
+  upsertMerchantRule: (
+    pattern: string,
+    category: CategoryType,
+    applyToExisting?: boolean
+  ) => Promise<LocalDbState>;
+  removeMerchantRule: (ruleId: string) => Promise<LocalDbState>;
   saveDocument: (input: VaultSaveInput) => Promise<VaultSaveResult>;
   getBackupStatus: () => Promise<BackupStatus>;
   backupNow: (force?: boolean) => Promise<BackupStatus>;
@@ -98,7 +151,14 @@ export interface BetaBDesktopApi {
     mimeType: string;
     memberId: string;
     accountLabel?: string;
-  }) => Promise<{ transactions: Transaction[]; state: LocalDbState }>;
+  }) => Promise<{
+    transactions: Transaction[];
+    loansCount: number;
+    monthlyIncomeDetected: number | null;
+    account: FinancialAccount;
+    ownerNameMatched: string | null;
+    state: LocalDbState;
+  }>;
   parseReceiptWithLlm: (
     base64Image: string,
     memberId: string
@@ -107,6 +167,7 @@ export interface BetaBDesktopApi {
     currentBudgets: BudgetItem[],
     monthlyIncome: number
   ) => Promise<{ summary: string; state: LocalDbState }>;
+  suggestExpenseCuts: (monthlyIncome: number) => Promise<ExpenseCutSuggestion[]>;
 }
 
 declare global {
