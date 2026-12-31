@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LockScreen } from './components/auth/LockScreen';
 import { CashFlowChart } from './components/dashboard/CashFlowChart';
 import { LoanRepaymentCard } from './components/dashboard/LoanRepaymentCard';
@@ -8,11 +8,12 @@ import { ExpenseCutsCard } from './components/forecast/ExpenseCutsCard';
 import { ProjectionSim } from './components/forecast/ProjectionSim';
 import { GmailSyncCard } from './components/ingest/GmailSyncCard';
 import { ReceiptUploader } from './components/ingest/ReceiptUploader';
+import { StatementQueuePanel, type StatementJob } from './components/ingest/StatementQueuePanel';
 import { HeaderScopeBar } from './components/layout/HeaderScopeBar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ReceiptModal } from './components/ledger/ReceiptModal';
 import { SmartLedger } from './components/ledger/SmartLedger';
-import { SetupWizard } from './components/onboarding/SetupWizard';
+import { computeSha256Hex } from './lib/cameraNative';
 import {
   DEMO_ACCOUNTS,
   DEMO_BUDGETS,
@@ -89,7 +90,16 @@ export function App() {
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
   const [inboxNotice, setInboxNotice] = useState<string | null>(null);
-  const [showWizard, setShowWizard] = useState<boolean>(false);
+  const [statementJobs, setStatementJobs] = useState<StatementJob[]>([]);
+  const [pausedOnError, setPausedOnError] = useState(false);
+  const [chunkProgress, setChunkProgress] = useState<{
+    fileName: string;
+    chunkIndex: number;
+    totalChunks: number;
+  } | null>(null);
+  const isQueueRunningRef = useRef(false);
+  const jobsRef = useRef<StatementJob[]>([]);
+  jobsRef.current = statementJobs;
 
   const [authReady, setAuthReady] = useState<boolean>(!desktopApi);
   const [isConfigured, setIsConfigured] = useState<boolean>(() =>
@@ -128,15 +138,17 @@ export function App() {
       setAdminUsername(status.adminUsername);
       setAuthReady(true);
       if (status.isUnlocked) {
-        void desktopApi?.getState().then((s) => {
-          applyDesktopState(s);
-          if (s.accounts.length === 0 && s.transactions.length === 0) {
-            setShowWizard(true);
-          }
-        });
+        void desktopApi?.getState().then(applyDesktopState);
         void desktopApi?.getBackupStatus().then(setBackupStatus);
         void desktopApi?.getLlmStatus().then(setLlmStatus);
       }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!desktopApi?.onStatementProgress) return;
+    return desktopApi.onStatementProgress((data) => {
+      setChunkProgress(data);
     });
   }, []);
 
@@ -389,21 +401,6 @@ export function App() {
     if (selectedMemberId === id) setSelectedMemberId('all');
   }
 
-  async function handleAddAccount(account: Omit<FinancialAccount, 'id' | 'householdId'>) {
-    const newAccount: FinancialAccount = {
-      ...account,
-      id: `acc-${Date.now()}`,
-      householdId: household.id,
-    };
-    if (desktopApi) {
-      const next = await desktopApi.addAccount(newAccount);
-      applyDesktopState(next);
-      await refreshBackupStatus();
-    } else {
-      setAccounts((prev) => [...prev, newAccount]);
-    }
-  }
-
   async function handleUpdateHouseholdName(name: string) {
     if (desktopApi) {
       applyDesktopState(await desktopApi.updateHouseholdName(name));
@@ -424,16 +421,6 @@ export function App() {
       setMembers((prev) =>
         prev.map((m) => (m.id === id ? { ...m, ...updates } : m))
       );
-    }
-  }
-
-  async function handleRemoveAccount(id: string) {
-    if (desktopApi) {
-      const next = await desktopApi.removeAccount(id);
-      applyDesktopState(next);
-      await refreshBackupStatus();
-    } else {
-      setAccounts((prev) => prev.filter((a) => a.id !== id));
     }
   }
 
@@ -550,9 +537,6 @@ export function App() {
       applyDesktopState(res.state);
       setBackupStatus(await desktopApi.getBackupStatus());
       setLlmStatus(await desktopApi.getLlmStatus());
-      if (res.state.accounts.length === 0 && res.state.transactions.length === 0) {
-        setShowWizard(true);
-      }
     } else {
       const meta = await setupWebAdmin(username, password);
       setIsConfigured(true);
@@ -570,9 +554,6 @@ export function App() {
       applyDesktopState(res.state);
       setBackupStatus(await desktopApi.getBackupStatus());
       setLlmStatus(await desktopApi.getLlmStatus());
-      if (res.state.accounts.length === 0 && res.state.transactions.length === 0) {
-        setShowWizard(true);
-      }
     } else {
       await verifyWebAdmin(username, password);
       setIsUnlocked(true);
@@ -596,6 +577,156 @@ export function App() {
       await changeWebPassword(currentPassword, newPassword);
     }
   }
+
+  async function processSingleStatement(file: File): Promise<string> {
+    const ext = file.name.toLowerCase();
+    if (!ext.endsWith('.pdf') && !ext.endsWith('.csv') && !ext.endsWith('.txt')) {
+      throw new Error('Unsupported file type. Only .pdf or .csv statements are accepted.');
+    }
+
+    const buf = await file.arrayBuffer();
+    const hash = await computeSha256Hex(buf);
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    const base64Data = btoa(binary);
+    const memberId = selectedMemberId === 'all' ? 'mem-admin' : selectedMemberId;
+
+    if (!desktopApi) {
+      return `Verified unique (${hash.slice(0, 8)}…)`;
+    }
+
+    if (llmStatus?.mode === 'local' && llmStatus.available) {
+      const parsed = await desktopApi.parseStatementWithLlm({
+        fileName: file.name,
+        base64Data,
+        mimeType: file.type || 'application/pdf',
+        memberId,
+        accountLabel: file.name,
+      });
+
+      await desktopApi.saveDocument({
+        fileName: file.name,
+        docType: ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
+        fileHash: hash,
+        base64Data,
+        uploadedBy: memberId,
+      });
+
+      applyDesktopState(parsed.state);
+      await refreshBackupStatus();
+      const ownerNote = parsed.ownerNameMatched
+        ? `assigned to ${parsed.ownerNameMatched}`
+        : 'Joint/Shared';
+      return `${parsed.transactions.length} txns • ${parsed.account.accountName} (${ownerNote})`;
+    }
+
+    const vaultRes = await desktopApi.saveDocument({
+      fileName: file.name,
+      docType: ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
+      fileHash: hash,
+      base64Data,
+      uploadedBy: memberId,
+    });
+    if (vaultRes.duplicate) {
+      return 'Skipped (duplicate file hash)';
+    }
+    return vaultRes.purged
+      ? 'Indexed (raw PDF auto-purged)'
+      : 'Saved to encrypted vault (enable Ollama in Settings to parse)';
+  }
+
+  async function runStatementQueue() {
+    if (isQueueRunningRef.current) return;
+    isQueueRunningRef.current = true;
+    setPausedOnError(false);
+
+    while (true) {
+      const nextJob = jobsRef.current.find((j) => j.status === 'pending');
+      if (!nextJob) break;
+
+      setChunkProgress(null);
+      setStatementJobs((prev) =>
+        prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'processing', message: undefined } : j))
+      );
+
+      try {
+        const summary = await processSingleStatement(nextJob.file);
+        setStatementJobs((prev) =>
+          prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'success', message: summary } : j))
+        );
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        setStatementJobs((prev) =>
+          prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'failed', message: reason } : j))
+        );
+        setPausedOnError(true);
+        break; // Stop after first failure and await user action
+      }
+    }
+
+    setChunkProgress(null);
+    isQueueRunningRef.current = false;
+  }
+
+  function handleEnqueueStatements(files: File[]) {
+    const newJobs: StatementJob[] = files.map((file, idx) => ({
+      id: `job-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      fileName: file.name,
+      file,
+      status: 'pending',
+    }));
+    const updated = [...jobsRef.current, ...newJobs];
+    jobsRef.current = updated;
+    setStatementJobs(updated);
+    if (!pausedOnError) {
+      void runStatementQueue();
+    }
+  }
+
+  function handleRetryFailedJob() {
+    setStatementJobs((prev) =>
+      prev.map((j) => (j.status === 'failed' ? { ...j, status: 'pending', message: undefined } : j))
+    );
+    setPausedOnError(false);
+    setTimeout(() => {
+      void runStatementQueue();
+    }, 0);
+  }
+
+  function handleSkipFailedJob() {
+    setStatementJobs((prev) =>
+      prev.map((j) => (j.status === 'failed' ? { ...j, status: 'skipped' } : j))
+    );
+    setPausedOnError(false);
+    setTimeout(() => {
+      void runStatementQueue();
+    }, 0);
+  }
+
+  function handleCancelRemainingJobs() {
+    setStatementJobs((prev) =>
+      prev.filter((j) => j.status === 'success' || j.status === 'failed' || j.status === 'skipped')
+    );
+    setPausedOnError(false);
+  }
+
+  const queueProgressPercent = useMemo(() => {
+    if (statementJobs.length === 0) return 0;
+    const completed = statementJobs.filter(
+      (j) => j.status === 'success' || j.status === 'skipped'
+    ).length;
+    const activeFraction =
+      chunkProgress && chunkProgress.totalChunks > 0
+        ? (chunkProgress.chunkIndex - 0.5) / chunkProgress.totalChunks
+        : 0;
+    const hasProcessing = statementJobs.some((j) => j.status === 'processing');
+    const rawPct = ((completed + (hasProcessing ? activeFraction : 0)) / statementJobs.length) * 100;
+    return Math.min(100, Math.max(0, Math.round(rawPct)));
+  }, [statementJobs, chunkProgress]);
 
   const gmailActive =
     gmailProgress.step !== 'idle' && gmailProgress.step !== 'complete';
@@ -649,25 +780,6 @@ export function App() {
         )}
         {activeTab === 'overview' && (
           <>
-            {accounts.length === 0 && transactions.length === 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 dark:border-emerald-500/30 dark:bg-emerald-500/10">
-                <div>
-                  <p className="font-display text-sm font-bold text-emerald-900 dark:text-emerald-200">
-                    Welcome to BETA-B — Complete your household setup
-                  </p>
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                    Add your Canadian accounts, family members, and 12 months of PDF/CSV statements.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowWizard(true)}
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white dark:bg-emerald-400 dark:text-slate-950"
-                >
-                  Launch Setup Wizard
-                </button>
-              </div>
-            )}
             <CashFlowChart
               data={liveCashFlow12M}
               scopeLabel={scopeLabel}
@@ -696,10 +808,7 @@ export function App() {
           <>
             <ReceiptUploader
               onIngestTransaction={(tx) => void handleIngestTransaction(tx)}
-              onDesktopStateUpdate={(next) => {
-                applyDesktopState(next);
-                void refreshBackupStatus();
-              }}
+              onEnqueueStatements={handleEnqueueStatements}
               llmStatus={llmStatus}
               activeMemberId={selectedMemberId}
               activeMemberName={selectedMember?.displayName ?? 'Alex'}
@@ -840,7 +949,6 @@ export function App() {
                 ? (cfg) => void desktopApi?.setLlmConfig(cfg).then(setLlmStatus)
                 : undefined
             }
-            onOpenWizard={() => setShowWizard(true)}
             merchantRules={merchantRules}
             uniqueMerchants={uniqueMerchants}
             onUpsertMerchantRule={(pattern, category) =>
@@ -864,54 +972,21 @@ export function App() {
         onResolveDuplicate={(id, action) => void handleResolveDuplicate(id, action)}
       />
 
-      {showWizard && (
-        <SetupWizard
-          household={household}
-          members={members}
-          accounts={accounts}
-          budgets={budgets}
-          transactionCount={transactions.length}
-          llmStatus={llmStatus}
-          backupStatus={backupStatus}
-          onUpdateHouseholdName={async (name) => {
-            if (desktopApi) {
-              applyDesktopState(await desktopApi.updateHouseholdName(name));
-            } else {
-              setHousehold((prev) => ({ ...prev, name }));
-            }
-          }}
-          onAddMember={handleAddMember}
-          onRemoveMember={handleRemoveMember}
-          onAddAccount={handleAddAccount}
-          onRemoveAccount={handleRemoveAccount}
-          onUpdateBudgetLimit={(id, newLimit) => {
-            if (desktopApi) {
-              void desktopApi.updateBudgetLimit(id, newLimit).then(applyDesktopState);
-            } else {
-              setBudgets((prev) =>
-                prev.map((b) => (b.id === id ? { ...b, monthlyLimit: newLimit } : b))
-              );
-            }
-          }}
-          onAutoGenerateBudgets={async () => {
-            if (desktopApi && llmStatus?.mode === 'local' && llmStatus.available) {
-              const res = await desktopApi.generateBudgetsWithLlm(budgets, totalHouseholdIncome);
-              applyDesktopState(res.state);
-              return res.summary;
-            }
-          }}
-          onDesktopStateUpdate={(next) => {
-            applyDesktopState(next);
-            void refreshBackupStatus();
-          }}
-          onBackupNow={
-            desktopApi
-              ? () => void desktopApi?.backupNow(false).then(setBackupStatus)
-              : undefined
-          }
-          onClose={() => setShowWizard(false)}
-        />
-      )}
+      <StatementQueuePanel
+        jobs={statementJobs}
+        pausedOnError={pausedOnError}
+        progressPercent={queueProgressPercent}
+        chunkNote={
+          chunkProgress
+            ? `Part ${chunkProgress.chunkIndex}/${chunkProgress.totalChunks}`
+            : null
+        }
+        onRetryFailed={handleRetryFailedJob}
+        onSkipFailed={handleSkipFailedJob}
+        onCancelRemaining={handleCancelRemainingJobs}
+        onClearDone={() => setStatementJobs([])}
+        onAddMoreStatements={handleEnqueueStatements}
+      />
     </div>
   );
 }

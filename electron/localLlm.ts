@@ -253,10 +253,10 @@ export class LocalLlmService {
         messages: [message],
         format: 'json',
         stream: false,
-        keep_alive: '15m',
+        keep_alive: '30m',
         options: { temperature: 0.1, num_ctx: 8192 },
       }),
-      signal: AbortSignal.timeout(300_000), // 5 minutes per chunk for local 14B inference
+      signal: AbortSignal.timeout(600_000), // 10 minutes per chunk for local 14B inference
     });
 
     if (!res.ok) {
@@ -299,7 +299,8 @@ export class LocalLlmService {
     members: HouseholdMember[],
     fallbackMemberId: string,
     accountLabel?: string,
-    learnedRules: MerchantRule[] = []
+    learnedRules: MerchantRule[] = [],
+    onChunkProgress?: (chunkIndex: number, totalChunks: number) => void
   ): Promise<ParsedStatementResult> {
     const fullText = await this.extractTextFromFile(fileName, base64Data, mimeType);
     return this.parseStatementText(
@@ -307,7 +308,8 @@ export class LocalLlmService {
       members,
       fallbackMemberId,
       accountLabel ?? fileName,
-      learnedRules
+      learnedRules,
+      onChunkProgress
     );
   }
 
@@ -360,11 +362,12 @@ export class LocalLlmService {
     members: HouseholdMember[],
     fallbackMemberId: string,
     accountLabel = 'Uploaded Statement',
-    learnedRules: MerchantRule[] = []
+    learnedRules: MerchantRule[] = [],
+    onChunkProgress?: (chunkIndex: number, totalChunks: number) => void
   ): Promise<ParsedStatementResult> {
-    // Split on line boundaries (~3,500 chars/chunk) so transactions aren't cut mid-line
-    // and each 14B inference completes well within timeout.
-    const chunkSize = 3500;
+    // Split on line boundaries (~2,500 chars/chunk) so transactions aren't cut mid-line
+    // and each 14B inference completes quickly without timing out.
+    const chunkSize = 2500;
     const chunks: string[] = [];
     const lines = rawText.split(/\r?\n/);
     let current = '';
@@ -413,6 +416,7 @@ export class LocalLlmService {
     };
 
     for (let c = 0; c < chunks.length; c++) {
+      onChunkProgress?.(c, chunks.length);
       const isFirst = c === 0;
       const hasLoanKeywords = /apr|promo|advance|balance transfer|interest rate|cash adv/i.test(
         chunks[c]

@@ -1,33 +1,22 @@
 import { Camera, CheckCircle2, FileSpreadsheet, Layers, Send, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { captureNativeReceipt, compressReceiptImage, computeSha256Hex } from '../../lib/cameraNative';
-import { desktopApi, type LlmStatus, type LocalDbState } from '../../lib/desktopBridge';
+import { captureNativeReceipt, compressReceiptImage } from '../../lib/cameraNative';
+import { desktopApi, type LlmStatus } from '../../lib/desktopBridge';
 import { sendReceiptToMacInbox } from '../../lib/inboxListener';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import type { Transaction } from '../../types';
 
 interface ReceiptUploaderProps {
   onIngestTransaction: (tx: Transaction) => void;
-  onDesktopStateUpdate?: (state: LocalDbState) => void;
+  onEnqueueStatements: (files: File[]) => void;
   llmStatus?: LlmStatus | null;
   activeMemberId: string;
   activeMemberName?: string;
 }
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
 export function ReceiptUploader({
   onIngestTransaction,
-  onDesktopStateUpdate,
-  llmStatus,
+  onEnqueueStatements,
   activeMemberId,
   activeMemberName = 'Alex',
 }: ReceiptUploaderProps) {
@@ -128,90 +117,11 @@ export function ReceiptUploader({
     );
   }
 
-  async function handleStatementFile(file: File | undefined) {
-    if (!file) return;
-    const ext = file.name.toLowerCase();
-    if (!ext.endsWith('.pdf') && !ext.endsWith('.csv') && !ext.endsWith('.txt')) {
-      setStatusMessage(
-        `Rejected "${file.name}": Only bank or credit card statements (.pdf, .csv) are accepted.`
-      );
-      return;
-    }
-
-    const buf = await file.arrayBuffer();
-    const hash = await computeSha256Hex(buf);
-    const memberId = activeMemberId === 'all' ? 'mem-admin' : activeMemberId;
-
-    if (desktopApi) {
-      const base64Data = arrayBufferToBase64(buf);
-
-      if (llmStatus?.mode === 'local' && llmStatus.available) {
-        setStatusMessage(`Validating & parsing "${file.name}" locally with ${llmStatus.model}...`);
-        try {
-          const parsed = await desktopApi.parseStatementWithLlm({
-            fileName: file.name,
-            base64Data,
-            mimeType: file.type || 'application/pdf',
-            memberId,
-            accountLabel: file.name,
-          });
-
-          const vaultRes = await desktopApi.saveDocument({
-            fileName: file.name,
-            docType:
-              ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
-            fileHash: hash,
-            base64Data,
-            uploadedBy: memberId,
-          });
-
-          onDesktopStateUpdate?.(parsed.state);
-          const ownerNote = parsed.ownerNameMatched
-            ? `assigned to ${parsed.ownerNameMatched}`
-            : 'marked Joint / Shared';
-          const loanNote =
-            parsed.loansCount > 0 ? ` • ${parsed.loansCount} cash advance/promo APR loan(s) flagged` : '';
-          const incomeNote =
-            parsed.monthlyIncomeDetected != null
-              ? ` • Monthly income updated to $${parsed.monthlyIncomeDetected.toLocaleString()}/mo`
-              : '';
-          setStatusMessage(
-            `Parsed ${parsed.transactions.length} CAD transactions into "${parsed.account.accountName}" (${ownerNote})${incomeNote}${loanNote}${
-              vaultRes.purged ? ' — raw file auto-purged.' : ' & saved to encrypted vault.'
-            }`
-          );
-          return;
-        } catch (err) {
-          setStatusMessage(err instanceof Error ? err.message : String(err));
-          return;
-        }
-      }
-
-      const vaultRes = await desktopApi.saveDocument({
-        fileName: file.name,
-        docType: ext.includes('visa') || ext.includes('card') ? 'cc_statement' : 'bank_statement',
-        fileHash: hash,
-        base64Data,
-        uploadedBy: memberId,
-      });
-
-      if (vaultRes.duplicate) {
-        setStatusMessage(
-          `Duplicate blocked: "${file.name}" (SHA-256 ${hash.slice(0, 8)}…) was already ingested.`
-        );
-        return;
-      }
-
-      setStatusMessage(
-        vaultRes.purged
-          ? `Statement "${file.name}" indexed & raw PDF auto-purged (Auto-Purge enabled).`
-          : `Statement "${file.name}" saved to encrypted vault (${vaultRes.storageKey}) & indexed in SQLite.`
-      );
-      return;
-    }
-
+  function handleStatementFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    onEnqueueStatements(Array.from(files));
     setStatusMessage(
-      `Statement "${file.name}" (SHA-256 ${hash.slice(0, 8)}…) verified unique.`
+      `Queued ${files.length} statement${files.length === 1 ? '' : 's'} for background processing. You can switch tabs while BETA-B scans them.`
     );
   }
 
@@ -260,7 +170,7 @@ export function ReceiptUploader({
           onDrop={(e) => {
             e.preventDefault();
             setIsDragging(false);
-            void handleStatementFile(e.dataTransfer.files?.[0]);
+            handleStatementFiles(e.dataTransfer.files);
           }}
           className={`rounded-2xl border p-5 shadow-xs transition ${
             isDragging
@@ -272,17 +182,21 @@ export function ReceiptUploader({
             <FileSpreadsheet className="h-5 w-5" />
           </div>
           <h3 className="font-display mt-3 text-base font-bold text-slate-900 dark:text-slate-50">
-            Upload Bank/Card Statement
+            Upload Bank/Card Statements (Batch)
           </h3>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Drag & drop PDF or CSV. Raw PDFs are stored in your local `vault/` folder (not inside SQLite), with SHA-256 duplicate blocking.
+            Select or drag & drop any number of PDF/CSV statements. They process one by one in the background while you use other tabs.
           </p>
           <input
             ref={statementInputRef}
             type="file"
-            accept=".pdf,.csv,application/pdf,text/csv"
+            multiple
+            accept=".pdf,.csv,.txt,application/pdf,text/csv"
             className="hidden"
-            onChange={(e) => void handleStatementFile(e.target.files?.[0])}
+            onChange={(e) => {
+              handleStatementFiles(e.target.files);
+              e.target.value = '';
+            }}
           />
           <button
             type="button"
@@ -290,7 +204,7 @@ export function ReceiptUploader({
             className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
           >
             <Upload className="h-4 w-4" />
-            Select PDF or CSV Statement
+            Select PDF or CSV Statements
           </button>
         </div>
       </div>

@@ -168,6 +168,9 @@ export interface BetaBDesktopApi {
     monthlyIncome: number
   ) => Promise<{ summary: string; state: LocalDbState }>;
   suggestExpenseCuts: (monthlyIncome: number) => Promise<ExpenseCutSuggestion[]>;
+  onStatementProgress?: (
+    cb: (data: { fileName: string; chunkIndex: number; totalChunks: number }) => void
+  ) => () => void;
 }
 
 declare global {

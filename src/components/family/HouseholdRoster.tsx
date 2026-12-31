@@ -1,4 +1,4 @@
-import { Check, Cloud, CloudOff, Cpu, Database, HardDrive, Lock, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Tags, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Check, Cloud, CloudOff, Cpu, Database, HardDrive, Lock, Pencil, Plus, RefreshCw, ShieldCheck, Tags, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { ASSIGNABLE_CATEGORIES } from '../../lib/categories';
 import type { BackupStatus, LlmMode, LlmStatus } from '../../lib/desktopBridge';
@@ -22,7 +22,6 @@ interface HouseholdRosterProps {
   llmStatus?: LlmStatus | null;
   onRefreshLlm?: () => void;
   onUpdateLlmConfig?: (cfg: { mode?: LlmMode; model?: string }) => void;
-  onOpenWizard?: () => void;
   merchantRules?: MerchantRule[];
   uniqueMerchants?: string[];
   onUpsertMerchantRule?: (pattern: string, category: CategoryType) => void;
@@ -48,7 +47,6 @@ export function HouseholdRoster({
   llmStatus,
   onRefreshLlm,
   onUpdateLlmConfig,
-  onOpenWizard,
   merchantRules = [],
   uniqueMerchants = [],
   onUpsertMerchantRule,
@@ -110,19 +108,9 @@ export function HouseholdRoster({
               Settings & Household Management
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Update household details, add/edit/remove members, manage accounts, AI engine, and security.
+              Update household details, add/edit/remove members, manage merchant rules, AI engine, and security.
             </p>
           </div>
-          {onOpenWizard && (
-            <button
-              type="button"
-              onClick={onOpenWizard}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 dark:bg-emerald-400 dark:text-slate-950"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Launch Setup Wizard
-            </button>
-          )}
         </div>
 
         {onUpdateHouseholdName && (

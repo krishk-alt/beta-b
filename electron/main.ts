@@ -246,7 +246,14 @@ app.whenReady().then(() => {
         fullState.members,
         input.memberId,
         input.accountLabel,
-        fullState.merchantRules
+        fullState.merchantRules,
+        (chunkIndex, totalChunks) => {
+          mainWindow?.webContents.send('betaB:statementProgress', {
+            fileName: input.fileName,
+            chunkIndex: chunkIndex + 1,
+            totalChunks,
+          });
+        }
       );
 
       const account = db.upsertAccountFromStatement({

@@ -54,4 +54,14 @@ contextBridge.exposeInMainWorld('betaBDesktop', {
     ipcRenderer.invoke('betaB:generateBudgetsWithLlm', currentBudgets, monthlyIncome),
   suggestExpenseCuts: (monthlyIncome: number) =>
     ipcRenderer.invoke('betaB:suggestExpenseCuts', monthlyIncome),
+  onStatementProgress: (
+    cb: (data: { fileName: string; chunkIndex: number; totalChunks: number }) => void
+  ) => {
+    const listener = (
+      _e: unknown,
+      data: { fileName: string; chunkIndex: number; totalChunks: number }
+    ) => cb(data);
+    ipcRenderer.on('betaB:statementProgress', listener);
+    return () => ipcRenderer.removeListener('betaB:statementProgress', listener);
+  },
 });
